@@ -29,9 +29,21 @@ public sealed class DivisionRepository(IDbConnectionFactory connectionFactory) :
           AND (CAST(@IsActive AS boolean) IS NULL OR v.is_active = @IsActive)
         """;
 
-    public async Task<PagedResult<Division>> GetDivisionsAsync(
-        string? search, bool? isActive, int limit, int offset, CancellationToken cancellationToken = default)
+    // The list's sortable columns (DistrictCount is the select's own column); anything else sorts by name.
+    private static readonly Dictionary<string, string> DivisionSorts = new(StringComparer.OrdinalIgnoreCase)
     {
+        ["name"] = "lower(v.name)",
+        ["districts"] = "DistrictCount",
+        ["status"] = "v.is_active",
+        ["updated"] = "coalesce(v.updated_at, v.created_at)"
+    };
+
+    public async Task<PagedResult<Division>> GetDivisionsAsync(
+        string? search, bool? isActive, string? sort, bool descending, int limit, int offset, CancellationToken cancellationToken = default)
+    {
+        var order = sort is not null && DivisionSorts.TryGetValue(sort, out var column)
+            ? $"{column} {(descending ? "DESC" : "ASC")}, v.name, v.id"
+            : "v.name, v.id";
         var parameters = new
         {
             Pattern = search is null ? null : SecurityDb.ContainsPattern(search),
@@ -43,7 +55,7 @@ public sealed class DivisionRepository(IDbConnectionFactory connectionFactory) :
         await using var connection = connectionFactory.CreateConnection();
         using var results = await connection.QueryMultipleAsync(new CommandDefinition($"""
             SELECT count(*) FROM public.division v {DivisionFilter};
-            {DivisionSelect} {DivisionFilter} ORDER BY v.name, v.id LIMIT @Limit OFFSET @Offset;
+            {DivisionSelect} {DivisionFilter} ORDER BY {order} LIMIT @Limit OFFSET @Offset;
             """, parameters, cancellationToken: cancellationToken));
         var totalCount = await results.ReadSingleAsync<long>();
         var items = (await results.ReadAsync<Division>()).AsList();

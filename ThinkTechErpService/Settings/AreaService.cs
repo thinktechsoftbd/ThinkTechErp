@@ -8,9 +8,9 @@ namespace ThinkTechErpService.Settings;
 public sealed class AreaService(IAreaRepository areas) : IAreaService
 {
     public Task<PagedResult<Area>> GetAreasAsync(
-        short? districtId, string? areaType, string? search, bool? isActive, int limit, int offset,
+        short? districtId, string? areaType, string? search, bool? isActive, string? sort, bool descending, int limit, int offset,
         CancellationToken cancellationToken = default)
-        => areas.GetAreasAsync(districtId, CleanAreaType(areaType), Clean(search), isActive, limit, offset, cancellationToken);
+        => areas.GetAreasAsync(districtId, CleanAreaType(areaType), Clean(search), isActive, sort, descending, limit, offset, cancellationToken);
 
     public Task<Area?> GetAreaAsync(int areaId, CancellationToken cancellationToken = default)
         => areas.GetAreaAsync(areaId, cancellationToken);

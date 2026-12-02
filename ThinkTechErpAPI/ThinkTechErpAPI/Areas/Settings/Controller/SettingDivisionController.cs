@@ -19,10 +19,12 @@ public sealed class SettingDivisionController(IDivisionService divisionService) 
     public async Task<ActionResult<PagedResult<Division>>> GetDivisions(
         [FromQuery, StringLength(100)] string? search,
         [FromQuery] bool? isActive,
+        [FromQuery, RegularExpression("^(name|districts|status|updated)$")] string? sort = null,
+        [FromQuery, RegularExpression("^(asc|desc)$")] string direction = "asc",
         [FromQuery, Range(1, 500)] int limit = 50,
         [FromQuery, Range(0, int.MaxValue)] int offset = 0,
         CancellationToken cancellationToken = default)
-        => Ok(await divisionService.GetDivisionsAsync(search, isActive, limit, offset, cancellationToken));
+        => Ok(await divisionService.GetDivisionsAsync(search, isActive, sort, direction == "desc", limit, offset, cancellationToken));
 
     [HttpGet("{divisionId:int:range(1,32767)}")]
     [ProducesResponseType(typeof(Division), StatusCodes.Status200OK)]

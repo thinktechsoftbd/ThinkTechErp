@@ -21,11 +21,13 @@ public sealed class SettingDistrictController(IDistrictService districtService) 
         [FromQuery, Range(1, short.MaxValue)] short? shippingZoneId,
         [FromQuery, StringLength(100)] string? search,
         [FromQuery] bool? isActive,
+        [FromQuery, RegularExpression("^(name|division|zone|areas|status|updated)$")] string? sort = null,
+        [FromQuery, RegularExpression("^(asc|desc)$")] string direction = "asc",
         [FromQuery, Range(1, 500)] int limit = 50,
         [FromQuery, Range(0, int.MaxValue)] int offset = 0,
         CancellationToken cancellationToken = default)
         => Ok(await districtService.GetDistrictsAsync(
-            divisionId, shippingZoneId, search, isActive, limit, offset, cancellationToken));
+            divisionId, shippingZoneId, search, isActive, sort, direction == "desc", limit, offset, cancellationToken));
 
     [HttpGet("{districtId:int:range(1,32767)}")]
     [ProducesResponseType(typeof(District), StatusCodes.Status200OK)]

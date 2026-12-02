@@ -8,9 +8,9 @@ namespace ThinkTechErpService.Settings;
 public sealed class DistrictService(IDistrictRepository districts) : IDistrictService
 {
     public Task<PagedResult<District>> GetDistrictsAsync(
-        short? divisionId, short? shippingZoneId, string? search, bool? isActive, int limit, int offset,
+        short? divisionId, short? shippingZoneId, string? search, bool? isActive, string? sort, bool descending, int limit, int offset,
         CancellationToken cancellationToken = default)
-        => districts.GetDistrictsAsync(divisionId, shippingZoneId, Clean(search), isActive, limit, offset, cancellationToken);
+        => districts.GetDistrictsAsync(divisionId, shippingZoneId, Clean(search), isActive, sort, descending, limit, offset, cancellationToken);
 
     public Task<District?> GetDistrictAsync(short districtId, CancellationToken cancellationToken = default)
         => districts.GetDistrictAsync(districtId, cancellationToken);

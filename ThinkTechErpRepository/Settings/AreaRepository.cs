@@ -41,6 +41,17 @@ public sealed class AreaRepository(IDbConnectionFactory connectionFactory) : IAr
           AND (CAST(@IsActive AS boolean) IS NULL OR a.is_active = @IsActive)
         """;
 
+    // The list's sortable columns; anything else sorts by district, then name.
+    private static readonly Dictionary<string, string> AreaSorts = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["name"] = "lower(a.name)",
+        ["district"] = "lower(d.name)",
+        ["type"] = "a.area_type",
+        ["zone"] = "lower(z.name)",
+        ["status"] = "a.is_active",
+        ["updated"] = "coalesce(a.updated_at, a.created_at)"
+    };
+
     private const string DistrictSelect = """
         SELECT d.id AS Id,
                d.name AS Name,
@@ -53,9 +64,12 @@ public sealed class AreaRepository(IDbConnectionFactory connectionFactory) : IAr
         """;
 
     public async Task<PagedResult<Area>> GetAreasAsync(
-        short? districtId, string? areaType, string? search, bool? isActive, int limit, int offset,
+        short? districtId, string? areaType, string? search, bool? isActive, string? sort, bool descending, int limit, int offset,
         CancellationToken cancellationToken = default)
     {
+        var order = sort is not null && AreaSorts.TryGetValue(sort, out var column)
+            ? $"{column} {(descending ? "DESC" : "ASC")} NULLS LAST, d.name, a.name, a.id"
+            : "d.name, a.name, a.id";
         var parameters = new
         {
             DistrictId = districtId,
@@ -69,7 +83,7 @@ public sealed class AreaRepository(IDbConnectionFactory connectionFactory) : IAr
         await using var connection = connectionFactory.CreateConnection();
         using var results = await connection.QueryMultipleAsync(new CommandDefinition($"""
             SELECT count(*) FROM public.area a {AreaFilter};
-            {AreaSelect} {AreaFilter} ORDER BY d.name, a.name, a.id LIMIT @Limit OFFSET @Offset;
+            {AreaSelect} {AreaFilter} ORDER BY {order} LIMIT @Limit OFFSET @Offset;
             """, parameters, cancellationToken: cancellationToken));
         var totalCount = await results.ReadSingleAsync<long>();
         var items = (await results.ReadAsync<Area>()).AsList();

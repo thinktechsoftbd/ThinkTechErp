@@ -8,8 +8,8 @@ namespace ThinkTechErpService.Settings;
 public sealed class DivisionService(IDivisionRepository divisions) : IDivisionService
 {
     public Task<PagedResult<Division>> GetDivisionsAsync(
-        string? search, bool? isActive, int limit, int offset, CancellationToken cancellationToken = default)
-        => divisions.GetDivisionsAsync(Clean(search), isActive, limit, offset, cancellationToken);
+        string? search, bool? isActive, string? sort, bool descending, int limit, int offset, CancellationToken cancellationToken = default)
+        => divisions.GetDivisionsAsync(Clean(search), isActive, sort, descending, limit, offset, cancellationToken);
 
     public Task<Division?> GetDivisionAsync(short divisionId, CancellationToken cancellationToken = default)
         => divisions.GetDivisionAsync(divisionId, cancellationToken);

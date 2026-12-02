@@ -21,10 +21,12 @@ public sealed class SettingAreaController(IAreaService areaService) : Controller
         [FromQuery, StringLength(20)] string? areaType,
         [FromQuery, StringLength(100)] string? search,
         [FromQuery] bool? isActive,
+        [FromQuery, RegularExpression("^(name|district|type|zone|status|updated)$")] string? sort = null,
+        [FromQuery, RegularExpression("^(asc|desc)$")] string direction = "asc",
         [FromQuery, Range(1, 500)] int limit = 50,
         [FromQuery, Range(0, int.MaxValue)] int offset = 0,
         CancellationToken cancellationToken = default)
-        => Ok(await areaService.GetAreasAsync(districtId, areaType, search, isActive, limit, offset, cancellationToken));
+        => Ok(await areaService.GetAreasAsync(districtId, areaType, search, isActive, sort, direction == "desc", limit, offset, cancellationToken));
 
     [HttpGet("{areaId:int}")]
     [ProducesResponseType(typeof(Area), StatusCodes.Status200OK)]

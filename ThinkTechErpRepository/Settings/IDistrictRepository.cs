@@ -5,8 +5,12 @@ namespace ThinkTechErpRepository.Settings;
 
 public interface IDistrictRepository
 {
+    /// <summary>
+    /// A page of districts. <paramref name="sort"/> is name, division, zone, areas, status or updated (default: by
+    /// division, then name).
+    /// </summary>
     Task<PagedResult<District>> GetDistrictsAsync(
-        short? divisionId, short? shippingZoneId, string? search, bool? isActive, int limit, int offset,
+        short? divisionId, short? shippingZoneId, string? search, bool? isActive, string? sort, bool descending, int limit, int offset,
         CancellationToken cancellationToken = default);
     Task<District?> GetDistrictAsync(short districtId, CancellationToken cancellationToken = default);
     Task<bool> DistrictNameExistsAsync(

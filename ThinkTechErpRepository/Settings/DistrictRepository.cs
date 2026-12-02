@@ -37,10 +37,24 @@ public sealed class DistrictRepository(IDbConnectionFactory connectionFactory) :
           AND (CAST(@IsActive AS boolean) IS NULL OR d.is_active = @IsActive)
         """;
 
+    // The list's sortable columns (AreaCount is the select's own column); anything else sorts by division, then name.
+    private static readonly Dictionary<string, string> DistrictSorts = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["name"] = "lower(d.name)",
+        ["division"] = "lower(v.name)",
+        ["zone"] = "lower(z.name)",
+        ["areas"] = "AreaCount",
+        ["status"] = "d.is_active",
+        ["updated"] = "coalesce(d.updated_at, d.created_at)"
+    };
+
     public async Task<PagedResult<District>> GetDistrictsAsync(
-        short? divisionId, short? shippingZoneId, string? search, bool? isActive, int limit, int offset,
+        short? divisionId, short? shippingZoneId, string? search, bool? isActive, string? sort, bool descending, int limit, int offset,
         CancellationToken cancellationToken = default)
     {
+        var order = sort is not null && DistrictSorts.TryGetValue(sort, out var column)
+            ? $"{column} {(descending ? "DESC" : "ASC")} NULLS LAST, v.name, d.name, d.id"
+            : "v.name, d.name, d.id";
         var parameters = new
         {
             DivisionId = divisionId,
@@ -54,7 +68,7 @@ public sealed class DistrictRepository(IDbConnectionFactory connectionFactory) :
         await using var connection = connectionFactory.CreateConnection();
         using var results = await connection.QueryMultipleAsync(new CommandDefinition($"""
             SELECT count(*) FROM public.district d {DistrictFilter};
-            {DistrictSelect} {DistrictFilter} ORDER BY v.name, d.name, d.id LIMIT @Limit OFFSET @Offset;
+            {DistrictSelect} {DistrictFilter} ORDER BY {order} LIMIT @Limit OFFSET @Offset;
             """, parameters, cancellationToken: cancellationToken));
         var totalCount = await results.ReadSingleAsync<long>();
         var items = (await results.ReadAsync<District>()).AsList();
