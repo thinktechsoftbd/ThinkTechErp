@@ -297,3 +297,42 @@ COMMENT ON COLUMN public.inventory_setting.service_charge_acc_sub_class_id IS
     'The ledger head a finalized service invoice''s service charge (labour) posts to.';
 
 COMMIT;
+
+--changes_date: 03-Dec-2026
+--scripts
+-- Supplier payments post their own voucher (Purchase -> Supplier Payments, and Adjust on a purchase invoice):
+--   * supplier_payment.inv_payment_source_d_id: the payment source line (Cash, a bank, bKash, ...) whose ledger head the
+--     money goes out of (or, for a refund, comes into). Nullable: payments entered before this column have none.
+--   * voucher.supplier_payment_id: the supplier payment a Cash/Bank Payment (or Receive) Voucher was made from. A voucher
+--     comes from at most one document (purchase, sales or service invoice, or supplier payment), and a payment has at
+--     most one live voucher (deleted and cancelled ones are left out).
+
+BEGIN;
+
+ALTER TABLE public.supplier_payment ADD COLUMN IF NOT EXISTS inv_payment_source_d_id INT4 NULL;
+
+ALTER TABLE public.supplier_payment DROP CONSTRAINT IF EXISTS fk_supplier_payment_payment_source_d;
+ALTER TABLE public.supplier_payment
+    ADD CONSTRAINT fk_supplier_payment_payment_source_d
+        FOREIGN KEY (inv_payment_source_d_id) REFERENCES public.inv_payment_source_d (id);
+
+ALTER TABLE public.voucher ADD COLUMN IF NOT EXISTS supplier_payment_id INT8 NULL;
+
+ALTER TABLE public.voucher DROP CONSTRAINT IF EXISTS fk_voucher_supplier_payment;
+ALTER TABLE public.voucher
+    ADD CONSTRAINT fk_voucher_supplier_payment
+        FOREIGN KEY (supplier_payment_id) REFERENCES public.supplier_payment (supplier_payment_id);
+
+ALTER TABLE public.voucher DROP CONSTRAINT IF EXISTS ck_voucher_one_invoice;
+ALTER TABLE public.voucher
+    ADD CONSTRAINT ck_voucher_one_invoice
+        CHECK (num_nonnulls(purchase_invoice_id, sales_invoice_id, service_invoice_id, supplier_payment_id) <= 1);
+
+CREATE UNIQUE INDEX IF NOT EXISTS ux_voucher_supplier_payment
+    ON public.voucher (supplier_payment_id)
+    WHERE supplier_payment_id IS NOT NULL AND NOT is_deleted AND status <> 'Cancelled';
+
+COMMENT ON COLUMN public.supplier_payment.inv_payment_source_d_id IS 'The payment source line the money is paid from (or a refund received into).';
+COMMENT ON COLUMN public.voucher.supplier_payment_id IS 'The supplier payment this payment (or receive) voucher was made from.';
+
+COMMIT;

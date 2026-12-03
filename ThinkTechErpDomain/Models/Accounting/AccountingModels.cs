@@ -163,6 +163,9 @@ public sealed class Voucher
     /// <summary>The service invoice this voucher was made from by finalizing it; the invoice stays locked meanwhile.</summary>
     public long? ServiceInvoiceId { get; set; }
     public string? ServiceInvoiceNo { get; set; }
+    /// <summary>The supplier payment this voucher was made from; it is cancelled with the payment, not on its own.</summary>
+    public long? SupplierPaymentId { get; set; }
+    public string? SupplierPaymentNo { get; set; }
     /// <summary>Empty in lists.</summary>
     public IReadOnlyList<VoucherLine> Lines { get; set; } = [];
 }
@@ -260,6 +263,8 @@ public sealed class SourceVoucherRequest
     public long? SalesInvoiceId { get; set; }
     /// <summary>The service invoice the voucher is made from.</summary>
     public long? ServiceInvoiceId { get; set; }
+    /// <summary>The supplier payment the voucher is made from.</summary>
+    public long? SupplierPaymentId { get; set; }
     public List<VoucherLineRequest> Lines { get; set; } = [];
 }
 

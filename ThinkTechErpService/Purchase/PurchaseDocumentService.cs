@@ -780,8 +780,11 @@ public sealed class PurchaseDocumentService(
             Amount = TaxCalculator.Round(request.Amount),
             TaxDeductedAmount = TaxCalculator.Round(request.TaxDeductedAmount),
             Remarks = Text.Clean(request.Remarks),
+            InvPaymentSourceDId = request.InvPaymentSourceDId,
             Allocations = allocations
         };
+        if (payment.InvPaymentSourceDId is int sourceLineId && !await paymentSources.ActiveLineExistsAsync(sourceLineId, cancellationToken))
+            throw new BusinessRuleException("Choose the payment source and its type.");
         var id = await BusinessDbErrors.ExecuteAsync(() => documents.CreatePaymentAsync(organizationId, payment, userId, cancellationToken));
         return (await documents.GetPaymentAsync(organizationId, id, cancellationToken))!;
     }

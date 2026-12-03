@@ -39,6 +39,11 @@ public interface IVoucherService
     /// voucher, then saved and posted at once, linked to the document.
     /// </summary>
     Task<Voucher> CreateSourceVoucherAsync(int organizationId, SourceVoucherRequest request, int userId, CancellationToken cancellationToken = default);
+    /// <summary>
+    /// Takes away the voucher another module made from its document, when that document is cancelled (e.g. a supplier
+    /// payment): a posted voucher is cancelled, a draft deleted. Not offered on the voucher screens.
+    /// </summary>
+    Task CancelSourceVoucherAsync(int organizationId, long id, int userId, CancellationToken cancellationToken = default);
 }
 
 public sealed class VoucherService(
@@ -115,6 +120,10 @@ public sealed class VoucherService(
         var voucher = await repository.GetVoucherAsync(organizationId, id, cancellationToken);
         if (voucher is null)
             return null;
+        // A supplier payment's voucher goes with its payment: cancel the payment (or mark its cheque bounced) instead.
+        if (voucher.SupplierPaymentId is not null)
+            throw new BusinessRuleException(
+                $"This voucher was made by supplier payment {voucher.SupplierPaymentNo}: cancel the payment under Purchase → Supplier Payments instead.");
         // A bill voucher made by finalizing an invoice: the invoice goes back to draft with it (its stock reversed) so it
         // can be changed or deleted. If the invoice can't go back (payments or returns settle it), the voucher stays posted.
         if (voucher.Status == DocumentStatus.Posted)
@@ -144,10 +153,24 @@ public sealed class VoucherService(
 
     public async Task<Voucher?> CancelVoucherAsync(int organizationId, long id, int userId, CancellationToken cancellationToken = default)
     {
-        if (await repository.GetVoucherAsync(organizationId, id, cancellationToken) is null)
+        var voucher = await repository.GetVoucherAsync(organizationId, id, cancellationToken);
+        if (voucher is null)
             return null;
+        // A supplier payment's voucher goes with its payment: cancel the payment (or mark its cheque bounced) instead.
+        if (voucher.SupplierPaymentId is not null)
+            throw new BusinessRuleException(
+                $"This voucher was made by supplier payment {voucher.SupplierPaymentNo}: cancel the payment under Purchase → Supplier Payments instead.");
         await repository.CancelVoucherAsync(organizationId, id, userId, cancellationToken);
         return await repository.GetVoucherAsync(organizationId, id, cancellationToken);
+    }
+
+    public async Task CancelSourceVoucherAsync(int organizationId, long id, int userId, CancellationToken cancellationToken = default)
+    {
+        var voucher = await repository.GetVoucherAsync(organizationId, id, cancellationToken);
+        if (voucher?.Status == DocumentStatus.Posted)
+            await repository.CancelVoucherAsync(organizationId, id, userId, cancellationToken);
+        else if (voucher?.Status == DocumentStatus.Draft)
+            await repository.DeleteVoucherAsync(organizationId, id, userId, cancellationToken);
     }
 
     public Task<Voucher> CreateBillPaymentAsync(int organizationId, BillVoucherRequest request, int userId, CancellationToken cancellationToken = default)
@@ -250,6 +273,7 @@ public sealed class VoucherService(
             PurchaseInvoiceId = request.PurchaseInvoiceId,
             SalesInvoiceId = request.SalesInvoiceId,
             ServiceInvoiceId = request.ServiceInvoiceId,
+            SupplierPaymentId = request.SupplierPaymentId,
             Lines = lines.Select((line, index) => new VoucherLine
             {
                 LineNo = index + 1,

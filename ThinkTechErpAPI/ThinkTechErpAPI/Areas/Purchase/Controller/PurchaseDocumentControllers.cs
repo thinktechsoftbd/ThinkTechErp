@@ -277,7 +277,7 @@ public sealed class PurchaseReturnsController(IPurchaseDocumentService documents
 /// <summary>Money paid to suppliers after the purchase, recorded and posted in one step.</summary>
 [Route("api/purchase/payments")]
 [Authorize(Policy = PurchasePolicies.View)]
-public sealed class PurchasePaymentsController(IPurchaseDocumentService documents) : OrganizationControllerBase
+public sealed class PurchasePaymentsController(IPurchaseDocumentService documents, IInvoiceVoucherService finalizer) : OrganizationControllerBase
 {
     [HttpGet]
     public async Task<ActionResult<PagedResult<SupplierPayment>>> GetPayments([FromQuery] PurchaseListQuery query, CancellationToken cancellationToken)
@@ -291,19 +291,20 @@ public sealed class PurchasePaymentsController(IPurchaseDocumentService document
     [Authorize(Policy = PurchasePolicies.Manage)]
     public async Task<ActionResult<SupplierPayment>> CreatePayment([FromBody] SupplierPaymentUpsertRequest request, CancellationToken cancellationToken)
     {
-        var payment = await documents.CreatePaymentAsync(OrganizationId, request, UserId, cancellationToken);
+        // Recorded with its payment voucher (Dr the supplier, Cr the payment source).
+        var payment = await finalizer.RecordSupplierPaymentAsync(OrganizationId, request, UserId, cancellationToken);
         return CreatedAtAction(nameof(GetPayment), new { id = payment.Id }, payment);
     }
 
     [HttpPost("{id:long}/cancel")]
     [Authorize(Policy = PurchasePolicies.Manage)]
     public async Task<ActionResult<SupplierPayment>> CancelPayment(long id, CancellationToken cancellationToken)
-        => OkOrNotFound(await documents.CancelPaymentAsync(OrganizationId, id, UserId, cancellationToken));
+        => OkOrNotFound(await finalizer.CancelSupplierPaymentAsync(OrganizationId, id, UserId, cancellationToken));
 
     [HttpPut("{id:long}/cheque-status")]
     [Authorize(Policy = PurchasePolicies.Manage)]
     public async Task<ActionResult<SupplierPayment>> SetChequeStatus(long id, [FromBody] ChequeStatusRequest request, CancellationToken cancellationToken)
-        => OkOrNotFound(await documents.SetChequeStatusAsync(OrganizationId, id, request.ChequeStatus, UserId, cancellationToken));
+        => OkOrNotFound(await finalizer.SetSupplierChequeStatusAsync(OrganizationId, id, request.ChequeStatus, UserId, cancellationToken));
 }
 
 [Route("api/purchase/reports")]

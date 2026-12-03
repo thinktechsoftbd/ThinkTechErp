@@ -385,11 +385,17 @@ public sealed partial class PurchaseDocumentRepository
                cur.lookup_data_name AS Currency, p.exchange_rate AS ExchangeRate, p.amount AS Amount,
                p.tax_deducted_amount AS TaxDeductedAmount, p.allocated_amount AS AllocatedAmount,
                p.amount + p.tax_deducted_amount - p.allocated_amount AS UnallocatedAmount, p.status AS Status,
+               p.inv_payment_source_d_id AS InvPaymentSourceDId, psh.source_name_en AS PaymentSourceName,
+               psd.payment_for AS PaymentSourceType,
+               pv.voucher_id AS VoucherId, pv.voucher_ref_no AS VoucherRefNo, pv.status AS VoucherStatus,
                p.posted_at AT TIME ZONE 'utc' AS PostedAt, p.posted_by AS PostedBy, p.remarks AS Remarks,
                p.created_at AT TIME ZONE 'utc' AS CreatedAt, p.created_by AS CreatedBy, p.updated_at AT TIME ZONE 'utc' AS UpdatedAt
         FROM public.supplier_payment p
         JOIN public.supplier s ON s.supplier_id = p.supplier_id
         JOIN public.lookup_data cur ON cur.lookup_data_id = p.currency_lookup_data_id
+        LEFT JOIN public.inv_payment_source_d psd ON psd.id = p.inv_payment_source_d_id
+        LEFT JOIN public.inv_payment_source_h psh ON psh.id = psd.inv_payment_source_h_id
+        LEFT JOIN public.voucher pv ON pv.supplier_payment_id = p.supplier_payment_id AND NOT pv.is_deleted AND pv.status <> 'Cancelled'
         """;
 
     private const string PaymentFilter = """
@@ -470,11 +476,11 @@ public sealed partial class PurchaseDocumentRepository
             INSERT INTO public.supplier_payment (
                 organization_id, payment_no, payment_date, supplier_id, payment_type, payment_method, payment_provider,
                 reference_no, cheque_date, cheque_status, currency_lookup_data_id, exchange_rate, amount, tax_deducted_amount,
-                allocated_amount, status, posted_at, posted_by, remarks, created_at, created_by)
+                allocated_amount, inv_payment_source_d_id, status, posted_at, posted_by, remarks, created_at, created_by)
             VALUES (
                 @Org, @Number, @PaymentDate, @SupplierId, @PaymentType, @PaymentMethod, @PaymentProvider,
                 @ReferenceNo, @ChequeDate, @ChequeStatus, @CurrencyLookupDataId, @ExchangeRate, @Amount, @TaxDeductedAmount,
-                @AllocatedAmount, 'Posted', {SecurityDb.NowUtc}, @UserId, @Remarks, {SecurityDb.NowUtc}, @UserId)
+                @AllocatedAmount, @InvPaymentSourceDId, 'Posted', {SecurityDb.NowUtc}, @UserId, @Remarks, {SecurityDb.NowUtc}, @UserId)
             RETURNING supplier_payment_id
             """, new
             {
@@ -493,6 +499,7 @@ public sealed partial class PurchaseDocumentRepository
                 payment.Amount,
                 payment.TaxDeductedAmount,
                 AllocatedAmount = payment.Allocations.Sum(a => a.Amount),
+                payment.InvPaymentSourceDId,
                 payment.Remarks,
                 UserId = userId
             }, transaction, cancellationToken: cancellationToken));

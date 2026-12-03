@@ -41,6 +41,16 @@ public interface IInvoiceVoucherService
     Task<PurchaseInvoice?> UnpostPurchaseInvoiceAsync(int organizationId, long id, int userId, CancellationToken cancellationToken = default);
     Task<SalesInvoice?> UnpostSalesInvoiceAsync(int organizationId, long id, int userId, CancellationToken cancellationToken = default);
     Task<ServiceInvoice?> UnpostServiceInvoiceAsync(int organizationId, long id, int userId, CancellationToken cancellationToken = default);
+    /// <summary>
+    /// Records a supplier payment (or refund) and posts its Cash/Bank Payment (or Receive) Voucher: Dr the supplier's
+    /// head, Cr the payment source type's head (the other way round for a refund). Checked before anything is saved; if
+    /// the voucher still can't be made, the payment is taken back.
+    /// </summary>
+    Task<SupplierPayment> RecordSupplierPaymentAsync(int organizationId, SupplierPaymentUpsertRequest request, int userId, CancellationToken cancellationToken = default);
+    /// <summary>Cancels a supplier payment (its invoices are due again) and its voucher.</summary>
+    Task<SupplierPayment?> CancelSupplierPaymentAsync(int organizationId, long id, int userId, CancellationToken cancellationToken = default);
+    /// <summary>A payment's cheque cleared or bounced; a bounced one comes off its invoices and its voucher is cancelled.</summary>
+    Task<SupplierPayment?> SetSupplierChequeStatusAsync(int organizationId, long id, string chequeStatus, int userId, CancellationToken cancellationToken = default);
     /// <summary>Maps a supplier's or customer's ledger head (the Map popup of a failed finalize); false if there's no such party.</summary>
     Task<bool> SetPartyLedgerHeadAsync(int organizationId, int partyId, int? accSubClassId, int userId, CancellationToken cancellationToken = default);
 }
@@ -160,6 +170,81 @@ public sealed class InvoiceVoucherService(
                 $"The invoice is finalized and fully paid: unpost its bill voucher {voucherRefNo} under Accounting → Vouchers to change it.");
         await vouchers.UnpostVoucherAsync(organizationId, billVoucherId, userId, cancellationToken);
         return true;
+    }
+
+    public async Task<SupplierPayment> RecordSupplierPaymentAsync(
+        int organizationId, SupplierPaymentUpsertRequest request, int userId, CancellationToken cancellationToken = default)
+    {
+        // What the voucher needs is checked before the payment is recorded.
+        var problems = new List<string>();
+        var supplier = await mappings.GetPartyHeadAsync(organizationId, request.SupplierId, cancellationToken);
+        if (supplier is null)
+            problems.Add("The supplier doesn't exist.");
+        else if (supplier.AccSubClassId is null)
+            problems.Add($"The supplier {supplier.Name} has no ledger head: map one under Purchase → Suppliers.");
+        var source = request.InvPaymentSourceDId is int lineId ? await mappings.GetPaymentSourceHeadAsync(lineId, cancellationToken) : null;
+        if (source is null)
+            problems.Add("Choose the payment source and its type.");
+        if (problems.Count > 0)
+            throw new BusinessRuleException($"The payment voucher can't be made: {string.Join(" ", problems)}");
+
+        var payment = await purchases.CreatePaymentAsync(organizationId, request, userId, cancellationToken);
+        try
+        {
+            await vouchers.CreateSourceVoucherAsync(organizationId, PaymentVoucher(payment, supplier!, source!), userId, cancellationToken);
+        }
+        catch (BusinessRuleException exception)
+        {
+            // No payment without its voucher: take it back (its invoices are due again).
+            await purchases.CancelPaymentAsync(organizationId, payment.Id, userId, cancellationToken);
+            throw new BusinessRuleException($"The payment wasn't recorded, because its voucher couldn't be made: {exception.Message}", exception);
+        }
+        return (await purchases.GetPaymentAsync(organizationId, payment.Id, cancellationToken))!;
+    }
+
+    public async Task<SupplierPayment?> CancelSupplierPaymentAsync(int organizationId, long id, int userId, CancellationToken cancellationToken = default)
+    {
+        var payment = await purchases.CancelPaymentAsync(organizationId, id, userId, cancellationToken);
+        if (payment?.VoucherId is not long voucherId)
+            return payment;
+        await vouchers.CancelSourceVoucherAsync(organizationId, voucherId, userId, cancellationToken);
+        return await purchases.GetPaymentAsync(organizationId, id, cancellationToken);
+    }
+
+    public async Task<SupplierPayment?> SetSupplierChequeStatusAsync(
+        int organizationId, long id, string chequeStatus, int userId, CancellationToken cancellationToken = default)
+    {
+        var payment = await purchases.SetChequeStatusAsync(organizationId, id, chequeStatus, userId, cancellationToken);
+        if (chequeStatus != "Bounced" || payment?.VoucherId is not long voucherId)
+            return payment;
+        await vouchers.CancelSourceVoucherAsync(organizationId, voucherId, userId, cancellationToken);
+        return await purchases.GetPaymentAsync(organizationId, id, cancellationToken);
+    }
+
+    /// <summary>
+    /// The payment's voucher, in BDT: Dr the supplier's head, Cr the payment source type's head (reversed for a refund).
+    /// Only the money paid is posted; tax deducted at source has no ledger head of its own yet.
+    /// </summary>
+    private static SourceVoucherRequest PaymentVoucher(SupplierPayment payment, PartyLedgerHead supplier, PaymentSourceLedgerHead source)
+    {
+        var refund = payment.PaymentType == "Refund";
+        var cash = payment.PaymentMethod == PaymentMethod.Cash;
+        var amount = Bdt(payment.Amount, payment.ExchangeRate);
+        var party = Line(payment.CurrencyLookupDataId, payment.ExchangeRate, supplier.AccSubClassId!.Value, supplier.Id,
+            refund ? 0 : amount, refund ? amount : 0, refund ? $"Refund from {supplier.Name}" : $"Paid to {supplier.Name}");
+        var money = Line(payment.CurrencyLookupDataId, payment.ExchangeRate, source.AccSubClassId, null,
+            refund ? amount : 0, refund ? 0 : amount, $"{(refund ? "Received in" : "Paid from")} {source.SourceName} · {source.PaymentFor}");
+        var invoices = payment.Allocations.Count > 0 ? $" for {string.Join(", ", payment.Allocations.Select(a => a.InvoiceNo))}" : "";
+        return new SourceVoucherRequest
+        {
+            VoucherTypeName = refund
+                ? (cash ? VoucherLookups.CashReceiveVoucher : VoucherLookups.BankReceiveVoucher)
+                : (cash ? VoucherLookups.CashPaymentVoucher : VoucherLookups.BankPaymentVoucher),
+            VoucherDate = payment.PaymentDate,
+            Narration = $"{(refund ? "Refund from" : "Payment to")} {supplier.Name}: {payment.PaymentNo}{invoices}",
+            SupplierPaymentId = payment.Id,
+            Lines = refund ? [money, party] : [party, money]
+        };
     }
 
     public Task<bool> SetPartyLedgerHeadAsync(
