@@ -503,6 +503,14 @@ public sealed class CustomerReceipt
     public decimal TaxDeductedAmount { get; set; }
     public decimal AllocatedAmount { get; set; }
     public decimal UnallocatedAmount { get; set; }
+    /// <summary>The payment source line (inv_payment_source_d) the money is received into (or a refund paid from).</summary>
+    public int? InvPaymentSourceDId { get; set; }
+    public string? PaymentSourceName { get; set; }
+    public string? PaymentSourceType { get; set; }
+    /// <summary>The Cash/Bank Receive (or Payment) Voucher posted for the receipt, while it is there.</summary>
+    public long? VoucherId { get; set; }
+    public string? VoucherRefNo { get; set; }
+    public string? VoucherStatus { get; set; }
     public string Status { get; set; } = "Draft";
     public DateTime? PostedAt { get; set; }
     public int? PostedBy { get; set; }
@@ -542,6 +550,9 @@ public sealed class CustomerReceiptUpsertRequest
     /// <summary>VAT or AIT the customer withheld for us (VDS/TDS); settles their dues like cash.</summary>
     [Range(0, 999_999_999_999)] public decimal TaxDeductedAmount { get; set; }
     [StringLength(1000)] public string? Remarks { get; set; }
+
+    /// <summary>The payment source line the money is received into (or a refund paid from); its head is on the voucher.</summary>
+    [Range(1, int.MaxValue)] public int? InvPaymentSourceDId { get; set; }
 
     /// <summary>Invoices this receipt settles. Empty with AutoAllocate: oldest open invoices first.</summary>
     public List<ReceiptAllocationRequest> Allocations { get; set; } = [];

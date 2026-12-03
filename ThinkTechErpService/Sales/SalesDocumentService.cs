@@ -540,8 +540,11 @@ public sealed class SalesDocumentService(
             Amount = TaxCalculator.Round(request.Amount),
             TaxDeductedAmount = refund ? 0 : TaxCalculator.Round(request.TaxDeductedAmount),
             Remarks = Text.Clean(request.Remarks),
+            InvPaymentSourceDId = request.InvPaymentSourceDId,
             Allocations = allocations
         };
+        if (receipt.InvPaymentSourceDId is int sourceLineId && !await paymentSources.ActiveLineExistsAsync(sourceLineId, cancellationToken))
+            throw new BusinessRuleException("Choose the payment source and its type.");
         var id = await BusinessDbErrors.ExecuteAsync(() => documents.CreateReceiptAsync(organizationId, receipt, userId, cancellationToken));
         return (await documents.GetReceiptAsync(organizationId, id, cancellationToken))!;
     }

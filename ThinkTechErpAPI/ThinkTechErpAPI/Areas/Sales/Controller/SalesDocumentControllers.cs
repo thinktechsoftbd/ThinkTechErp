@@ -184,7 +184,7 @@ public sealed class SalesReturnsController(ISalesDocumentService documents) : Or
 /// <summary>Money received from customers after the sale (dues collection), recorded and posted in one step.</summary>
 [Route("api/sales/receipts")]
 [Authorize(Policy = SalesPolicies.View)]
-public sealed class SalesReceiptsController(ISalesDocumentService documents) : OrganizationControllerBase
+public sealed class SalesReceiptsController(ISalesDocumentService documents, IInvoiceVoucherService finalizer) : OrganizationControllerBase
 {
     [HttpGet]
     public async Task<ActionResult<PagedResult<CustomerReceipt>>> GetReceipts([FromQuery] SalesListQuery query, CancellationToken cancellationToken)
@@ -198,20 +198,21 @@ public sealed class SalesReceiptsController(ISalesDocumentService documents) : O
     [Authorize(Policy = SalesPolicies.Manage)]
     public async Task<ActionResult<CustomerReceipt>> CreateReceipt([FromBody] CustomerReceiptUpsertRequest request, CancellationToken cancellationToken)
     {
-        var receipt = await documents.CreateReceiptAsync(OrganizationId, request, UserId, cancellationToken);
+        // Recorded with its receive voucher (Dr the payment source, Cr the customer).
+        var receipt = await finalizer.RecordCustomerReceiptAsync(OrganizationId, request, UserId, cancellationToken);
         return CreatedAtAction(nameof(GetReceipt), new { id = receipt.Id }, receipt);
     }
 
     [HttpPost("{id:long}/cancel")]
     [Authorize(Policy = SalesPolicies.Manage)]
     public async Task<ActionResult<CustomerReceipt>> CancelReceipt(long id, CancellationToken cancellationToken)
-        => OkOrNotFound(await documents.CancelReceiptAsync(OrganizationId, id, UserId, cancellationToken));
+        => OkOrNotFound(await finalizer.CancelCustomerReceiptAsync(OrganizationId, id, UserId, cancellationToken));
 
-    /// <summary>Pending, Cleared or Bounced. Bounced takes the receipt back off the invoices.</summary>
+    /// <summary>Pending, Cleared or Bounced. Bounced takes the receipt back off the invoices and cancels its voucher.</summary>
     [HttpPut("{id:long}/cheque-status")]
     [Authorize(Policy = SalesPolicies.Manage)]
     public async Task<ActionResult<CustomerReceipt>> SetChequeStatus(long id, [FromBody] ChequeStatusRequest request, CancellationToken cancellationToken)
-        => OkOrNotFound(await documents.SetChequeStatusAsync(OrganizationId, id, request.ChequeStatus, UserId, cancellationToken));
+        => OkOrNotFound(await finalizer.SetCustomerChequeStatusAsync(OrganizationId, id, request.ChequeStatus, UserId, cancellationToken));
 }
 
 [Route("api/sales/reports")]

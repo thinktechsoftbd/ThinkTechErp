@@ -19,6 +19,9 @@ public sealed class VoucherListQuery
     [Range(1, int.MaxValue)] public int? PartyId { get; set; }
     public DateOnly? From { get; set; }
     public DateOnly? To { get; set; }
+    /// <summary>The column to sort by; none: newest first (by date, then number).</summary>
+    [RegularExpression("^(ref|date|type|party|amount|status)$")] public string? Sort { get; set; }
+    [RegularExpression("^(asc|desc)$")] public string? Direction { get; set; }
     [Range(1, 500)] public int Limit { get; set; } = 20;
     [Range(0, int.MaxValue)] public int Offset { get; set; }
 
@@ -30,6 +33,8 @@ public sealed class VoucherListQuery
         PartyId = PartyId,
         From = From,
         To = To,
+        Sort = Sort,
+        Descending = Direction == "desc",
         Limit = Limit,
         Offset = Offset
     };

@@ -166,6 +166,9 @@ public sealed class Voucher
     /// <summary>The supplier payment this voucher was made from; it is cancelled with the payment, not on its own.</summary>
     public long? SupplierPaymentId { get; set; }
     public string? SupplierPaymentNo { get; set; }
+    /// <summary>The customer receipt this voucher was made from; it is cancelled with the receipt, not on its own.</summary>
+    public long? CustomerReceiptId { get; set; }
+    public string? CustomerReceiptNo { get; set; }
     /// <summary>Empty in lists.</summary>
     public IReadOnlyList<VoucherLine> Lines { get; set; } = [];
 }
@@ -265,6 +268,8 @@ public sealed class SourceVoucherRequest
     public long? ServiceInvoiceId { get; set; }
     /// <summary>The supplier payment the voucher is made from.</summary>
     public long? SupplierPaymentId { get; set; }
+    /// <summary>The customer receipt the voucher is made from.</summary>
+    public long? CustomerReceiptId { get; set; }
     public List<VoucherLineRequest> Lines { get; set; } = [];
 }
 
@@ -310,6 +315,9 @@ public sealed class VoucherQuery
     public int? PartyId { get; set; }
     public DateOnly? From { get; set; }
     public DateOnly? To { get; set; }
+    /// <summary>A list column (ref, date, type, party, amount, status); none: newest first.</summary>
+    public string? Sort { get; set; }
+    public bool Descending { get; set; }
     public int Limit { get; set; } = 20;
     public int Offset { get; set; }
 }

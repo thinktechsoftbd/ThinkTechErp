@@ -687,11 +687,17 @@ public sealed partial class SalesDocumentRepository(IDbConnectionFactory connect
                cur.lookup_data_name AS Currency, r.exchange_rate AS ExchangeRate, r.amount AS Amount,
                r.tax_deducted_amount AS TaxDeductedAmount, r.allocated_amount AS AllocatedAmount,
                r.amount + r.tax_deducted_amount - r.allocated_amount AS UnallocatedAmount, r.status AS Status,
+               r.inv_payment_source_d_id AS InvPaymentSourceDId, psh.source_name_en AS PaymentSourceName,
+               psd.payment_for AS PaymentSourceType,
+               rv.voucher_id AS VoucherId, rv.voucher_ref_no AS VoucherRefNo, rv.status AS VoucherStatus,
                r.posted_at AT TIME ZONE 'utc' AS PostedAt, r.posted_by AS PostedBy, r.remarks AS Remarks,
                r.created_at AT TIME ZONE 'utc' AS CreatedAt, r.created_by AS CreatedBy, r.updated_at AT TIME ZONE 'utc' AS UpdatedAt
         FROM public.customer_receipt r
         JOIN public.supplier c ON c.supplier_id = r.customer_id
         JOIN public.lookup_data cur ON cur.lookup_data_id = r.currency_lookup_data_id
+        LEFT JOIN public.inv_payment_source_d psd ON psd.id = r.inv_payment_source_d_id
+        LEFT JOIN public.inv_payment_source_h psh ON psh.id = psd.inv_payment_source_h_id
+        LEFT JOIN public.voucher rv ON rv.customer_receipt_id = r.customer_receipt_id AND NOT rv.is_deleted AND rv.status <> 'Cancelled'
         """;
 
     private const string ReceiptFilter = """
@@ -772,11 +778,11 @@ public sealed partial class SalesDocumentRepository(IDbConnectionFactory connect
             INSERT INTO public.customer_receipt (
                 organization_id, receipt_no, receipt_date, customer_id, receipt_type, payment_method, payment_provider,
                 reference_no, cheque_date, cheque_status, currency_lookup_data_id, exchange_rate, amount, tax_deducted_amount,
-                allocated_amount, status, posted_at, posted_by, remarks, created_at, created_by)
+                allocated_amount, inv_payment_source_d_id, status, posted_at, posted_by, remarks, created_at, created_by)
             VALUES (
                 @Org, @Number, @ReceiptDate, @CustomerId, @ReceiptType, @PaymentMethod, @PaymentProvider,
                 @ReferenceNo, @ChequeDate, @ChequeStatus, @CurrencyLookupDataId, @ExchangeRate, @Amount, @TaxDeductedAmount,
-                @AllocatedAmount, 'Posted', {SecurityDb.NowUtc}, @UserId, @Remarks, {SecurityDb.NowUtc}, @UserId)
+                @AllocatedAmount, @InvPaymentSourceDId, 'Posted', {SecurityDb.NowUtc}, @UserId, @Remarks, {SecurityDb.NowUtc}, @UserId)
             RETURNING customer_receipt_id
             """, new
             {
@@ -795,6 +801,7 @@ public sealed partial class SalesDocumentRepository(IDbConnectionFactory connect
                 receipt.Amount,
                 receipt.TaxDeductedAmount,
                 AllocatedAmount = receipt.Allocations.Sum(a => a.Amount),
+                receipt.InvPaymentSourceDId,
                 receipt.Remarks,
                 UserId = userId
             }, transaction, cancellationToken: cancellationToken));

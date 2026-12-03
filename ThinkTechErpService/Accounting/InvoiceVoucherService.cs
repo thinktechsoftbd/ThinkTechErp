@@ -51,6 +51,16 @@ public interface IInvoiceVoucherService
     Task<SupplierPayment?> CancelSupplierPaymentAsync(int organizationId, long id, int userId, CancellationToken cancellationToken = default);
     /// <summary>A payment's cheque cleared or bounced; a bounced one comes off its invoices and its voucher is cancelled.</summary>
     Task<SupplierPayment?> SetSupplierChequeStatusAsync(int organizationId, long id, string chequeStatus, int userId, CancellationToken cancellationToken = default);
+    /// <summary>
+    /// Records a customer receipt (or refund) and posts its Cash/Bank Receive (or Payment) Voucher: Dr the payment source
+    /// type's head, Cr the customer's head (the other way round for a refund). Checked before anything is saved; if the
+    /// voucher still can't be made, the receipt is taken back.
+    /// </summary>
+    Task<CustomerReceipt> RecordCustomerReceiptAsync(int organizationId, CustomerReceiptUpsertRequest request, int userId, CancellationToken cancellationToken = default);
+    /// <summary>Cancels a customer receipt (its invoices are due again) and its voucher.</summary>
+    Task<CustomerReceipt?> CancelCustomerReceiptAsync(int organizationId, long id, int userId, CancellationToken cancellationToken = default);
+    /// <summary>A receipt's cheque cleared or bounced; a bounced one comes off its invoices and its voucher is cancelled.</summary>
+    Task<CustomerReceipt?> SetCustomerChequeStatusAsync(int organizationId, long id, string chequeStatus, int userId, CancellationToken cancellationToken = default);
     /// <summary>Maps a supplier's or customer's ledger head (the Map popup of a failed finalize); false if there's no such party.</summary>
     Task<bool> SetPartyLedgerHeadAsync(int organizationId, int partyId, int? accSubClassId, int userId, CancellationToken cancellationToken = default);
 }
@@ -244,6 +254,81 @@ public sealed class InvoiceVoucherService(
             Narration = $"{(refund ? "Refund from" : "Payment to")} {supplier.Name}: {payment.PaymentNo}{invoices}",
             SupplierPaymentId = payment.Id,
             Lines = refund ? [money, party] : [party, money]
+        };
+    }
+
+    public async Task<CustomerReceipt> RecordCustomerReceiptAsync(
+        int organizationId, CustomerReceiptUpsertRequest request, int userId, CancellationToken cancellationToken = default)
+    {
+        // What the voucher needs is checked before the receipt is recorded.
+        var problems = new List<string>();
+        var customer = await mappings.GetPartyHeadAsync(organizationId, request.CustomerId, cancellationToken);
+        if (customer is null)
+            problems.Add("The customer doesn't exist.");
+        else if (customer.AccSubClassId is null)
+            problems.Add($"The customer {customer.Name} has no ledger head: map one under Sales → Customers.");
+        var source = request.InvPaymentSourceDId is int lineId ? await mappings.GetPaymentSourceHeadAsync(lineId, cancellationToken) : null;
+        if (source is null)
+            problems.Add("Choose the payment source and its type.");
+        if (problems.Count > 0)
+            throw new BusinessRuleException($"The receipt voucher can't be made: {string.Join(" ", problems)}");
+
+        var receipt = await sales.CreateReceiptAsync(organizationId, request, userId, cancellationToken);
+        try
+        {
+            await vouchers.CreateSourceVoucherAsync(organizationId, ReceiptVoucher(receipt, customer!, source!), userId, cancellationToken);
+        }
+        catch (BusinessRuleException exception)
+        {
+            // No receipt without its voucher: take it back (its invoices are due again).
+            await sales.CancelReceiptAsync(organizationId, receipt.Id, userId, cancellationToken);
+            throw new BusinessRuleException($"The receipt wasn't recorded, because its voucher couldn't be made: {exception.Message}", exception);
+        }
+        return (await sales.GetReceiptAsync(organizationId, receipt.Id, cancellationToken))!;
+    }
+
+    public async Task<CustomerReceipt?> CancelCustomerReceiptAsync(int organizationId, long id, int userId, CancellationToken cancellationToken = default)
+    {
+        var receipt = await sales.CancelReceiptAsync(organizationId, id, userId, cancellationToken);
+        if (receipt?.VoucherId is not long voucherId)
+            return receipt;
+        await vouchers.CancelSourceVoucherAsync(organizationId, voucherId, userId, cancellationToken);
+        return await sales.GetReceiptAsync(organizationId, id, cancellationToken);
+    }
+
+    public async Task<CustomerReceipt?> SetCustomerChequeStatusAsync(
+        int organizationId, long id, string chequeStatus, int userId, CancellationToken cancellationToken = default)
+    {
+        var receipt = await sales.SetChequeStatusAsync(organizationId, id, chequeStatus, userId, cancellationToken);
+        if (chequeStatus != "Bounced" || receipt?.VoucherId is not long voucherId)
+            return receipt;
+        await vouchers.CancelSourceVoucherAsync(organizationId, voucherId, userId, cancellationToken);
+        return await sales.GetReceiptAsync(organizationId, id, cancellationToken);
+    }
+
+    /// <summary>
+    /// The receipt's voucher, in BDT: Dr the payment source type's head, Cr the customer's head (reversed for a refund).
+    /// Only the money received is posted; tax deducted at source has no ledger head of its own yet.
+    /// </summary>
+    private static SourceVoucherRequest ReceiptVoucher(CustomerReceipt receipt, PartyLedgerHead customer, PaymentSourceLedgerHead source)
+    {
+        var refund = receipt.ReceiptType == "Refund";
+        var cash = receipt.PaymentMethod == PaymentMethod.Cash;
+        var amount = Bdt(receipt.Amount, receipt.ExchangeRate);
+        var money = Line(receipt.CurrencyLookupDataId, receipt.ExchangeRate, source.AccSubClassId, null,
+            refund ? 0 : amount, refund ? amount : 0, $"{(refund ? "Paid from" : "Received in")} {source.SourceName} · {source.PaymentFor}");
+        var party = Line(receipt.CurrencyLookupDataId, receipt.ExchangeRate, customer.AccSubClassId!.Value, customer.Id,
+            refund ? amount : 0, refund ? 0 : amount, refund ? $"Refund to {customer.Name}" : $"Received from {customer.Name}");
+        var invoices = receipt.Allocations.Count > 0 ? $" for {string.Join(", ", receipt.Allocations.Select(a => a.InvoiceNo))}" : "";
+        return new SourceVoucherRequest
+        {
+            VoucherTypeName = refund
+                ? (cash ? VoucherLookups.CashPaymentVoucher : VoucherLookups.BankPaymentVoucher)
+                : (cash ? VoucherLookups.CashReceiveVoucher : VoucherLookups.BankReceiveVoucher),
+            VoucherDate = receipt.ReceiptDate,
+            Narration = $"{(refund ? "Refund to" : "Receipt from")} {customer.Name}: {receipt.ReceiptNo}{invoices}",
+            CustomerReceiptId = receipt.Id,
+            Lines = refund ? [party, money] : [money, party]
         };
     }
 

@@ -336,3 +336,42 @@ COMMENT ON COLUMN public.supplier_payment.inv_payment_source_d_id IS 'The paymen
 COMMENT ON COLUMN public.voucher.supplier_payment_id IS 'The supplier payment this payment (or receive) voucher was made from.';
 
 COMMIT;
+
+--changes_date: 03-Dec-2026
+--scripts
+-- Customer receipts post their own voucher (Sales -> Receipts, and Adjust on a sales invoice):
+--   * customer_receipt.inv_payment_source_d_id: the payment source line (Cash, a bank, bKash, ...) whose ledger head the
+--     money comes into (or, for a refund, goes out of). Nullable: receipts entered before this column have none.
+--   * voucher.customer_receipt_id: the customer receipt a Cash/Bank Receive (or Payment) Voucher was made from. A voucher
+--     comes from at most one document (purchase, sales or service invoice, supplier payment or customer receipt), and a
+--     receipt has at most one live voucher (deleted and cancelled ones are left out).
+
+BEGIN;
+
+ALTER TABLE public.customer_receipt ADD COLUMN IF NOT EXISTS inv_payment_source_d_id INT4 NULL;
+
+ALTER TABLE public.customer_receipt DROP CONSTRAINT IF EXISTS fk_customer_receipt_payment_source_d;
+ALTER TABLE public.customer_receipt
+    ADD CONSTRAINT fk_customer_receipt_payment_source_d
+        FOREIGN KEY (inv_payment_source_d_id) REFERENCES public.inv_payment_source_d (id);
+
+ALTER TABLE public.voucher ADD COLUMN IF NOT EXISTS customer_receipt_id INT8 NULL;
+
+ALTER TABLE public.voucher DROP CONSTRAINT IF EXISTS fk_voucher_customer_receipt;
+ALTER TABLE public.voucher
+    ADD CONSTRAINT fk_voucher_customer_receipt
+        FOREIGN KEY (customer_receipt_id) REFERENCES public.customer_receipt (customer_receipt_id);
+
+ALTER TABLE public.voucher DROP CONSTRAINT IF EXISTS ck_voucher_one_invoice;
+ALTER TABLE public.voucher
+    ADD CONSTRAINT ck_voucher_one_invoice
+        CHECK (num_nonnulls(purchase_invoice_id, sales_invoice_id, service_invoice_id, supplier_payment_id, customer_receipt_id) <= 1);
+
+CREATE UNIQUE INDEX IF NOT EXISTS ux_voucher_customer_receipt
+    ON public.voucher (customer_receipt_id)
+    WHERE customer_receipt_id IS NOT NULL AND NOT is_deleted AND status <> 'Cancelled';
+
+COMMENT ON COLUMN public.customer_receipt.inv_payment_source_d_id IS 'The payment source line the money is received into (or a refund paid from).';
+COMMENT ON COLUMN public.voucher.customer_receipt_id IS 'The customer receipt this receive (or payment) voucher was made from.';
+
+COMMIT;

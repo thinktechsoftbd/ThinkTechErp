@@ -47,7 +47,8 @@ public sealed class VoucherRepository(IDbConnectionFactory connectionFactory) : 
                v.purchase_invoice_id AS PurchaseInvoiceId, pinv.invoice_no AS PurchaseInvoiceNo,
                v.sales_invoice_id AS SalesInvoiceId, sinv.invoice_no AS SalesInvoiceNo,
                v.service_invoice_id AS ServiceInvoiceId, svinv.invoice_no AS ServiceInvoiceNo,
-               v.supplier_payment_id AS SupplierPaymentId, spay.payment_no AS SupplierPaymentNo
+               v.supplier_payment_id AS SupplierPaymentId, spay.payment_no AS SupplierPaymentNo,
+               v.customer_receipt_id AS CustomerReceiptId, crec.receipt_no AS CustomerReceiptNo
         """;
 
     private const string VoucherFrom = """
@@ -58,6 +59,7 @@ public sealed class VoucherRepository(IDbConnectionFactory connectionFactory) : 
         LEFT JOIN public.sales_invoice sinv ON sinv.sales_invoice_id = v.sales_invoice_id
         LEFT JOIN public.service_invoice svinv ON svinv.service_invoice_id = v.service_invoice_id
         LEFT JOIN public.supplier_payment spay ON spay.supplier_payment_id = v.supplier_payment_id
+        LEFT JOIN public.customer_receipt crec ON crec.customer_receipt_id = v.customer_receipt_id
         """;
 
     private const string VoucherFilter = """
@@ -79,6 +81,23 @@ public sealed class VoucherRepository(IDbConnectionFactory connectionFactory) : 
           AND (CAST(@To AS date) IS NULL OR v.voucher_date <= @To)
         """;
 
+    // The list's sortable columns; anything else sorts newest first. "party" is the select's PartyNames (a bare
+    // output column name, which ORDER BY may use).
+    private static readonly Dictionary<string, string> VoucherSorts = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["ref"] = "v.voucher_ref_no",
+        ["date"] = "v.voucher_date",
+        ["type"] = "vt.lookup_data_name",
+        ["party"] = "PartyNames",
+        ["amount"] = "v.total_amount",
+        ["status"] = "v.status"
+    };
+
+    private static string VoucherOrder(VoucherQuery query)
+        => query.Sort is not null && VoucherSorts.TryGetValue(query.Sort, out var column)
+            ? $"{column} {(query.Descending ? "DESC" : "ASC")} NULLS LAST, v.voucher_date DESC, v.voucher_id DESC"
+            : "v.voucher_date DESC, v.voucher_id DESC";
+
     private async Task<NpgsqlConnection> OpenAsync(CancellationToken cancellationToken)
     {
         var connection = connectionFactory.CreateConnection();
@@ -91,7 +110,7 @@ public sealed class VoucherRepository(IDbConnectionFactory connectionFactory) : 
         await using var connection = connectionFactory.CreateConnection();
         return await RepositoryHelpers.PagedAsync<Voucher>(connection,
             $"SELECT count(*) {VoucherFrom} {VoucherFilter}",
-            $"{VoucherSelect} {VoucherFrom} {VoucherFilter} ORDER BY v.voucher_date DESC, v.voucher_id DESC",
+            $"{VoucherSelect} {VoucherFrom} {VoucherFilter} ORDER BY {VoucherOrder(query)}",
             new
             {
                 Org = organizationId,
@@ -155,6 +174,7 @@ public sealed class VoucherRepository(IDbConnectionFactory connectionFactory) : 
             voucher.SalesInvoiceId,
             voucher.ServiceInvoiceId,
             voucher.SupplierPaymentId,
+            voucher.CustomerReceiptId,
             UserId = userId,
             VoucherRefNo = voucher.Id == 0
                 ? await DocumentNumbers.NextAsync(connection, transaction, organizationId, DocumentType.Voucher, cancellationToken)
@@ -169,11 +189,11 @@ public sealed class VoucherRepository(IDbConnectionFactory connectionFactory) : 
                 INSERT INTO public.voucher (
                     organization_id, voucher_ref_no, voucher_type_id, voucher_date, payment_method_id, cheque_no,
                     cheque_date, pay_type, narration, total_amount, status, purchase_invoice_id, sales_invoice_id,
-                    service_invoice_id, supplier_payment_id, created_at, created_by)
+                    service_invoice_id, supplier_payment_id, customer_receipt_id, created_at, created_by)
                 VALUES (
                     @Org, @VoucherRefNo, @VoucherTypeId, @VoucherDate, @PaymentMethodId, @ChequeNo,
                     @ChequeDate, @PayType, @Narration, @TotalAmount, 'Draft', @PurchaseInvoiceId, @SalesInvoiceId,
-                    @ServiceInvoiceId, @SupplierPaymentId, {SecurityDb.NowUtc}, @UserId)
+                    @ServiceInvoiceId, @SupplierPaymentId, @CustomerReceiptId, {SecurityDb.NowUtc}, @UserId)
                 RETURNING voucher_id
                 """, parameters, transaction, cancellationToken: cancellationToken));
             savedLineIds = [];
