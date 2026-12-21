@@ -448,31 +448,29 @@ public sealed class ThinkCartCustomerRepository(IDbConnectionFactory connectionF
         return rows.AsList();
     }
 
-    public async Task<int?> GetListingIdAsync(int organizationId, int productId, CancellationToken cancellationToken = default)
+    public async Task<bool> ProductExistsAsync(int organizationId, int productId, CancellationToken cancellationToken = default)
     {
         await using var connection = connectionFactory.CreateConnection();
-        return await connection.QuerySingleOrDefaultAsync<int?>(new CommandDefinition("""
-            SELECT coalesce(parent_product_id, product_id)
-            FROM public.product
-            WHERE product_id = @ProductId AND organization_id = @Org
+        return await connection.ExecuteScalarAsync<bool>(new CommandDefinition("""
+            SELECT EXISTS (SELECT 1 FROM public.product WHERE product_id = @ProductId AND organization_id = @Org)
             """, new { ProductId = productId, Org = organizationId }, cancellationToken: cancellationToken));
     }
 
-    public async Task AddToWishlistAsync(int customerId, int listingId, CancellationToken cancellationToken = default)
+    public async Task AddToWishlistAsync(int customerId, int productId, CancellationToken cancellationToken = default)
     {
         await using var connection = connectionFactory.CreateConnection();
         await connection.ExecuteAsync(new CommandDefinition("""
-            INSERT INTO public.wishlist_item (customer_id, product_id) VALUES (@CustomerId, @ListingId)
+            INSERT INTO public.wishlist_item (customer_id, product_id) VALUES (@CustomerId, @ProductId)
             ON CONFLICT (customer_id, product_id) DO NOTHING
-            """, new { CustomerId = customerId, ListingId = listingId }, cancellationToken: cancellationToken));
+            """, new { CustomerId = customerId, ProductId = productId }, cancellationToken: cancellationToken));
     }
 
-    public async Task RemoveFromWishlistAsync(int customerId, int listingId, CancellationToken cancellationToken = default)
+    public async Task RemoveFromWishlistAsync(int customerId, int productId, CancellationToken cancellationToken = default)
     {
         await using var connection = connectionFactory.CreateConnection();
         await connection.ExecuteAsync(new CommandDefinition("""
-            DELETE FROM public.wishlist_item WHERE customer_id = @CustomerId AND product_id = @ListingId
-            """, new { CustomerId = customerId, ListingId = listingId }, cancellationToken: cancellationToken));
+            DELETE FROM public.wishlist_item WHERE customer_id = @CustomerId AND product_id = @ProductId
+            """, new { CustomerId = customerId, ProductId = productId }, cancellationToken: cancellationToken));
     }
 
     /// <summary>The organization's customer id for this mobile (one with an account first, then the oldest).</summary>

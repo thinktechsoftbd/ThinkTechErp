@@ -272,7 +272,7 @@ public sealed class Product
     /// <summary>Every unit the product is bought or sold in, the base unit first (factor 1).</summary>
     public List<ProductUnit> Units { get; set; } = [];
     public List<ProductBarcode> Barcodes { get; set; } = [];
-    /// <summary>Pictures not tied to a size, the primary (main) one first. Only on a single product.</summary>
+    /// <summary>The product's pictures, the primary (main) one first. Only on a single product.</summary>
     public List<ProductImage> Images { get; set; } = [];
     /// <summary>Only on a single product.</summary>
     public List<TagOption> Tags { get; set; } = [];

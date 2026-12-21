@@ -68,21 +68,16 @@ public sealed class ThinkCartOrderRepository(IDbConnectionFactory connectionFact
             return null;
 
         using var results = await connection.QueryMultipleAsync(new CommandDefinition("""
-            SELECT oi.product_name AS ProductName, oi.variant_title AS VariantTitle, oi.sku AS Sku,
-                   CASE WHEN l.web_status = 'active' AND l.is_active THEN l.slug END AS Slug,
+            SELECT oi.product_name AS ProductName, oi.pack_label AS PackLabel, oi.sku AS Sku,
+                   CASE WHEN p.web_status = 'active' AND p.is_active THEN p.slug END AS Slug,
                    coalesce(
                        (SELECT pi.url FROM public.product_image pi
-                        WHERE pi.product_variant_id = oi.product_variant_id
+                        WHERE pi.product_id = oi.product_id
                         ORDER BY pi.is_primary DESC, pi.sort_order, pi.id LIMIT 1),
-                       sp.image_url,
-                       (SELECT pi.url FROM public.product_image pi
-                        WHERE pi.product_id = l.product_id
-                        ORDER BY pi.is_primary DESC, (pi.product_variant_id IS NULL) DESC, pi.sort_order, pi.id LIMIT 1),
-                       l.image_url) AS ImageUrl,
+                       p.image_url) AS ImageUrl,
                    oi.quantity AS Quantity, oi.unit_price AS UnitPrice, oi.line_total AS LineTotal
             FROM public.ecom_order_item oi
-            LEFT JOIN public.product sp ON sp.product_id = oi.product_id
-            LEFT JOIN public.product l ON l.product_id = coalesce(sp.parent_product_id, sp.product_id)
+            LEFT JOIN public.product p ON p.product_id = oi.product_id
             WHERE oi.order_id = @OrderId
             ORDER BY oi.id;
 

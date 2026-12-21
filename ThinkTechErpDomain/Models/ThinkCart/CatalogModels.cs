@@ -10,18 +10,19 @@ public sealed class Badge
     public string? Color { get; set; }
 }
 
-/// <summary>A listing product (product with no parent, or the parent of its sizes) with its default size.</summary>
+/// <summary>A product on sale on the website (every sellable ERP product is its own web product).</summary>
 public sealed class ProductCard
 {
     public int ProductId { get; set; }
     public string Slug { get; set; } = string.Empty;
     public string Name { get; set; } = string.Empty;
     public string? NameLocal { get; set; }
+
+    /// <summary>"500g", "1kg", "15g x 24 pcs"; null when the product has none.</summary>
+    public string? PackLabel { get; set; }
+
     public string? ImageUrl { get; set; }
     public string? BrandName { get; set; }
-    public long DefaultVariantId { get; set; }
-    public string VariantTitle { get; set; } = string.Empty;
-    public int VariantCount { get; set; }
     public decimal Price { get; set; }
     public decimal? CompareAtPrice { get; set; }
     public int? DiscountPercent { get; set; }
@@ -124,30 +125,6 @@ public sealed class HomePage
     public IReadOnlyList<Testimonial> Testimonials { get; set; } = [];
 }
 
-/// <summary>One sellable size on the product page.</summary>
-public sealed class ProductVariantView
-{
-    public long VariantId { get; set; }
-
-    /// <summary>The size's own ERP product (stock, cost and code are kept per size).</summary>
-    public int ProductId { get; set; }
-
-    public string Sku { get; set; } = string.Empty;
-    public string Title { get; set; } = string.Empty;
-    public decimal? PackSize { get; set; }
-    public string? PackUnit { get; set; }
-    public int WeightG { get; set; }
-    public decimal Price { get; set; }
-    public decimal? CompareAtPrice { get; set; }
-    public int? DiscountPercent { get; set; }
-    public bool InStock { get; set; }
-    public decimal AvailableQuantity { get; set; }
-    public int MinOrderQty { get; set; }
-    public int? MaxOrderQty { get; set; }
-    public bool IsDefault { get; set; }
-    public string? ImageUrl { get; set; }
-}
-
 public sealed class ProductDetail
 {
     public int ProductId { get; set; }
@@ -155,6 +132,24 @@ public sealed class ProductDetail
     public string Slug { get; set; } = string.Empty;
     public string Name { get; set; } = string.Empty;
     public string? NameLocal { get; set; }
+
+    /// <summary>product.product_code.</summary>
+    public string Sku { get; set; } = string.Empty;
+
+    public string? PackLabel { get; set; }
+    public decimal? PackSize { get; set; }
+    public string? PackUnit { get; set; }
+    public int WeightG { get; set; }
+
+    /// <summary>The effective price: a live campaign's sale price, else product.sale_price.</summary>
+    public decimal Price { get; set; }
+
+    public decimal? CompareAtPrice { get; set; }
+    public int? DiscountPercent { get; set; }
+    public bool InStock { get; set; }
+    public decimal AvailableQuantity { get; set; }
+    public int MinOrderQty { get; set; }
+    public int? MaxOrderQty { get; set; }
     public string? ShortDescription { get; set; }
     public string? Description { get; set; }
     public string? VideoUrl { get; set; }
@@ -165,7 +160,6 @@ public sealed class ProductDetail
     public CategoryRef? Category { get; set; }
     public IReadOnlyList<Breadcrumb> Breadcrumbs { get; set; } = [];
     public IReadOnlyList<ProductImageView> Images { get; set; } = [];
-    public IReadOnlyList<ProductVariantView> Variants { get; set; } = [];
     public IReadOnlyList<Badge> Badges { get; set; } = [];
     public ProductRating Rating { get; set; } = new();
     public IReadOnlyList<ProductCard> FrequentlyBoughtTogether { get; set; } = [];
@@ -188,7 +182,6 @@ public sealed class ProductImageView
 {
     public string Url { get; set; } = string.Empty;
     public string? AltText { get; set; }
-    public long? VariantId { get; set; }
 }
 
 public sealed class ProductRating
@@ -263,9 +256,6 @@ public sealed class AnalyticsEventInput
     [Range(1, int.MaxValue)]
     public int? ProductId { get; set; }
 
-    [Range(1, long.MaxValue)]
-    public long? VariantId { get; set; }
-
     [Range(1, int.MaxValue)]
     public int? CategoryId { get; set; }
 
@@ -300,7 +290,7 @@ public sealed class ProductCardQuery
     public decimal? MaxPrice { get; set; }
     public bool FeaturedOnly { get; set; }
 
-    /// <summary>Only these listings (with ProductSorts.IdOrder: in this order).</summary>
+    /// <summary>Only these products (with ProductSorts.IdOrder: in this order).</summary>
     public IReadOnlyList<int>? Ids { get; set; }
 
     public IReadOnlyList<int>? ExcludeIds { get; set; }
@@ -310,7 +300,7 @@ public sealed class ProductCardQuery
     /// <summary>Best-selling window in days; null counts every order.</summary>
     public int? SalesSinceDays { get; set; }
 
-    /// <summary>Only listings with units sold in the window.</summary>
+    /// <summary>Only products with units sold in the window.</summary>
     public bool SoldOnly { get; set; }
 
     public int Limit { get; set; } = 24;

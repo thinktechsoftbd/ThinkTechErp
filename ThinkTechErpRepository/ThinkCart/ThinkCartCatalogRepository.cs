@@ -152,21 +152,13 @@ public sealed class ThinkCartCatalogRepository(IDbConnectionFactory connectionFa
 
         var rowsSql = $"""
             {cte}
-            SELECT f.listing_id AS ProductId,
+            SELECT f.product_id AS ProductId,
                    f.slug AS Slug,
                    f.product_name AS Name,
                    f.product_name_local AS NameLocal,
-                   coalesce(
-                       (SELECT pi.url FROM public.product_image pi
-                        WHERE pi.product_id = f.listing_id
-                        ORDER BY pi.is_primary DESC, (pi.product_variant_id IS NULL) DESC, pi.sort_order, pi.id
-                        LIMIT 1),
-                       f.listing_image_url,
-                       f.size_image_url) AS ImageUrl,
+                   f.pack_label AS PackLabel,
+                   f.image_url AS ImageUrl,
                    f.brand_name AS BrandName,
-                   f.variant_id AS DefaultVariantId,
-                   f.title AS VariantTitle,
-                   f.variant_count::int AS VariantCount,
                    f.price AS Price,
                    f.compare_raw AS CompareAtRaw,
                    f.in_stock AS InStock,
@@ -176,7 +168,7 @@ public sealed class ThinkCartCatalogRepository(IDbConnectionFactory connectionFa
             LEFT JOIN LATERAL (
                 SELECT round(avg(pr.rating)::numeric, 1) AS average, count(*)::int AS review_count
                 FROM public.product_review pr
-                WHERE pr.product_id = f.listing_id AND pr.status = 'approved') r ON true
+                WHERE pr.product_id = f.product_id AND pr.status = 'approved') r ON true
             ORDER BY {orderBy}
             LIMIT @Limit OFFSET @Offset
             """;
@@ -201,11 +193,9 @@ public sealed class ThinkCartCatalogRepository(IDbConnectionFactory connectionFa
                 Slug = row.Slug,
                 Name = row.Name,
                 NameLocal = row.NameLocal,
+                PackLabel = row.PackLabel,
                 ImageUrl = row.ImageUrl,
                 BrandName = row.BrandName,
-                DefaultVariantId = row.DefaultVariantId,
-                VariantTitle = row.VariantTitle,
-                VariantCount = row.VariantCount,
                 Price = row.Price,
                 CompareAtPrice = compareAt,
                 DiscountPercent = ThinkCartPricing.DiscountPercent(row.Price, compareAt),
@@ -231,30 +221,24 @@ public sealed class ThinkCartCatalogRepository(IDbConnectionFactory connectionFa
         await using var connection = connectionFactory.CreateConnection();
         await connection.OpenAsync(cancellationToken);
 
-        var header = await connection.QuerySingleOrDefaultAsync<DetailHeader>(new CommandDefinition("""
-            SELECT l.product_id AS ProductId, l.object_id AS ObjectId, l.slug AS Slug, l.product_name AS Name,
-                   l.product_name_local AS NameLocal, l.short_description AS ShortDescription,
-                   l.description AS Description, l.video_url AS VideoUrl, trim(l.country_of_origin) AS CountryOfOrigin,
-                   l.meta_title AS MetaTitle, l.meta_description AS MetaDescription,
-                   l.category_id AS CategoryId, l.brand_id AS BrandId, l.image_url AS ImageUrl
-            FROM public.product l
-            WHERE l.organization_id = @Org AND lower(l.slug) = lower(@Slug)
-              AND l.web_status = 'active' AND l.is_active
-            ORDER BY l.product_id
+        var header = await connection.QuerySingleOrDefaultAsync<DetailHeader>(new CommandDefinition($"""
+            SELECT {ThinkCartSql.ProductLineColumns},
+                   p.object_id AS ObjectId, p.product_name_local AS NameLocal, p.short_description AS ShortDescription,
+                   p.description AS Description, p.video_url AS VideoUrl, trim(p.country_of_origin) AS CountryOfOrigin,
+                   p.meta_title AS MetaTitle, p.meta_description AS MetaDescription,
+                   p.brand_id AS BrandId, p.image_url AS ErpImageUrl
+            FROM public.product p
+            {ThinkCartSql.PriceJoins}
+            WHERE p.organization_id = @Org AND lower(p.slug) = lower(@Slug) AND {ThinkCartSql.Visible}
+            ORDER BY p.product_id
             LIMIT 1
             """, new { Org = organizationId, Slug = slug }, cancellationToken: cancellationToken));
         if (header is null)
             return null;
 
         var parameters = new { Org = organizationId, header.ProductId, header.CategoryId, header.BrandId };
-        using var results = await connection.QueryMultipleAsync(new CommandDefinition($"""
-            SELECT {ThinkCartSql.VariantLineColumns}
-            FROM public.product_variant pv
-            {ThinkCartSql.VariantJoins}
-            WHERE l.product_id = @ProductId AND {ThinkCartSql.Visible}
-            ORDER BY pv.sort_order, pv.id;
-
-            SELECT pi.url AS Url, pi.alt_text AS AltText, pi.product_variant_id AS VariantId
+        using var results = await connection.QueryMultipleAsync(new CommandDefinition("""
+            SELECT pi.url AS Url, pi.alt_text AS AltText
             FROM public.product_image pi
             WHERE pi.product_id = @ProductId
             ORDER BY pi.is_primary DESC, pi.sort_order, pi.id;
@@ -298,7 +282,6 @@ public sealed class ThinkCartCatalogRepository(IDbConnectionFactory connectionFa
             ORDER BY sort_order, related_product_id;
             """, parameters, cancellationToken: cancellationToken));
 
-        var lines = (await results.ReadAsync<VariantLine>()).AsList();
         var images = (await results.ReadAsync<ProductImageView>()).AsList();
         var badges = (await results.ReadAsync<Badge>()).AsList();
         var stars = (await results.ReadAsync<RatingStar>()).ToDictionary(star => star.Rating, star => star.Count);
@@ -307,30 +290,31 @@ public sealed class ThinkCartCatalogRepository(IDbConnectionFactory connectionFa
         var brand = await results.ReadSingleOrDefaultAsync<CatalogBrand>();
         var fbtIds = (await results.ReadAsync<int>()).AsList();
 
-        if (lines.Count == 0)
-            return null;
+        // No gallery yet: fall back to the ERP picture.
+        if (images.Count == 0 && !string.IsNullOrWhiteSpace(header.ErpImageUrl))
+            images.Add(new ProductImageView { Url = header.ErpImageUrl, AltText = header.Name });
 
-        // As on the cards: the size flagged default, else the first in sort order.
-        var defaultVariantId = (lines.FirstOrDefault(line => line.IsDefault) ?? lines[0]).VariantId;
-
-        if (images.Count == 0)
-        {
-            // No gallery yet: fall back to the ERP pictures of the listing and its sizes.
-            if (!string.IsNullOrWhiteSpace(header.ImageUrl))
-                images.Add(new ProductImageView { Url = header.ImageUrl, AltText = header.Name });
-            images.AddRange(lines
-                .Where(line => !string.IsNullOrWhiteSpace(line.ImageUrl) && line.ImageUrl != header.ImageUrl)
-                .Select(line => new ProductImageView { Url = line.ImageUrl!, AltText = line.Title, VariantId = line.VariantId }));
-        }
-
+        var compareAt = ThinkCartPricing.CompareAt(header.Price, header.CompareAtRaw);
         var reviewCount = stars.Values.Sum();
         var detail = new ProductDetail
         {
             ProductId = header.ProductId,
             ObjectId = header.ObjectId,
-            Slug = header.Slug,
+            Slug = header.Slug ?? slug,
             Name = header.Name,
             NameLocal = header.NameLocal,
+            Sku = header.Sku,
+            PackLabel = header.PackLabel,
+            PackSize = header.PackSize is decimal packSize ? ThinkCartPricing.Quantity(packSize) : null,
+            PackUnit = header.PackUnit,
+            WeightG = header.WeightG,
+            Price = header.Price,
+            CompareAtPrice = compareAt,
+            DiscountPercent = ThinkCartPricing.DiscountPercent(header.Price, compareAt),
+            InStock = header.InStock,
+            AvailableQuantity = ThinkCartPricing.Quantity(Math.Max(header.AvailableQuantity, 0)),
+            MinOrderQty = header.MinOrderQty,
+            MaxOrderQty = header.MaxOrderQty,
             ShortDescription = header.ShortDescription,
             Description = header.Description,
             VideoUrl = header.VideoUrl,
@@ -341,29 +325,6 @@ public sealed class ThinkCartCatalogRepository(IDbConnectionFactory connectionFa
             Category = path.Count == 0 ? null : path[^1],
             Breadcrumbs = path.Select(step => new Breadcrumb { Name = step.Name, Slug = step.Slug }).ToList(),
             Images = images,
-            Variants = lines.Select(line =>
-            {
-                var compareAt = ThinkCartPricing.CompareAt(line.Price, line.CompareAtRaw);
-                return new ProductVariantView
-                {
-                    VariantId = line.VariantId,
-                    ProductId = line.SizeProductId,
-                    Sku = line.Sku,
-                    Title = line.Title,
-                    PackSize = line.PackSize is decimal packSize ? ThinkCartPricing.Quantity(packSize) : null,
-                    PackUnit = line.PackUnit,
-                    WeightG = line.WeightG,
-                    Price = line.Price,
-                    CompareAtPrice = compareAt,
-                    DiscountPercent = ThinkCartPricing.DiscountPercent(line.Price, compareAt),
-                    InStock = line.InStock,
-                    AvailableQuantity = ThinkCartPricing.Quantity(Math.Max(line.AvailableQuantity, 0)),
-                    MinOrderQty = line.MinOrderQty,
-                    MaxOrderQty = line.MaxOrderQty,
-                    IsDefault = line.VariantId == defaultVariantId,
-                    ImageUrl = line.ImageUrl
-                };
-            }).ToList(),
             Badges = badges,
             Rating = new ProductRating
             {
@@ -380,32 +341,24 @@ public sealed class ThinkCartCatalogRepository(IDbConnectionFactory connectionFa
         return new ProductDetailData(detail, fbtIds);
     }
 
-    public async Task<ListingRef?> GetVisibleListingAsync(
+    public async Task<ProductRef?> GetVisibleProductAsync(
         int organizationId, string slug, CancellationToken cancellationToken = default)
     {
         await using var connection = connectionFactory.CreateConnection();
-        var row = await connection.QuerySingleOrDefaultAsync<ListingRow>(new CommandDefinition($"""
-            SELECT l.product_id AS ListingId, l.category_id AS CategoryId
-            FROM public.product l
-            WHERE l.organization_id = @Org AND lower(l.slug) = lower(@Slug)
-              AND l.web_status = 'active' AND l.is_active
-              AND EXISTS (
-                  SELECT 1
-                  FROM public.product p
-                  JOIN public.product_variant pv ON pv.product_id = p.product_id
-                  WHERE coalesce(p.parent_product_id, p.product_id) = l.product_id
-                    AND p.organization_id = @Org
-                    AND {ThinkCartSql.Visible})
-            ORDER BY l.product_id
+        var row = await connection.QuerySingleOrDefaultAsync<ProductRefRow>(new CommandDefinition($"""
+            SELECT p.product_id AS ProductId, p.category_id AS CategoryId
+            FROM public.product p
+            WHERE p.organization_id = @Org AND lower(p.slug) = lower(@Slug) AND {ThinkCartSql.Visible}
+            ORDER BY p.product_id
             LIMIT 1
             """, new { Org = organizationId, Slug = slug }, cancellationToken: cancellationToken));
-        return row is null ? null : new ListingRef(row.ListingId, row.CategoryId);
+        return row is null ? null : new ProductRef(row.ProductId, row.CategoryId);
     }
 
-    public async Task<IReadOnlyList<int>> GetRelatedListingIdsAsync(
-        IReadOnlyList<int> listingIds, IReadOnlyList<string> relationTypes, CancellationToken cancellationToken = default)
+    public async Task<IReadOnlyList<int>> GetRelatedProductIdsAsync(
+        IReadOnlyList<int> productIds, IReadOnlyList<string> relationTypes, CancellationToken cancellationToken = default)
     {
-        if (listingIds.Count == 0 || relationTypes.Count == 0)
+        if (productIds.Count == 0 || relationTypes.Count == 0)
             return [];
 
         await using var connection = connectionFactory.CreateConnection();
@@ -418,26 +371,26 @@ public sealed class ThinkCartCatalogRepository(IDbConnectionFactory connectionFa
             GROUP BY pr.related_product_id
             ORDER BY min(array_position(CAST(@Types AS text[]), pr.relation_type)), min(pr.sort_order), pr.related_product_id
             LIMIT 200
-            """, new { Ids = listingIds.ToArray(), Types = relationTypes.ToArray() },
+            """, new { Ids = productIds.ToArray(), Types = relationTypes.ToArray() },
             cancellationToken: cancellationToken));
         return rows.AsList();
     }
 
     public async Task<PagedResult<Review>> GetReviewsAsync(
-        int listingId, int limit, int offset, CancellationToken cancellationToken = default)
+        int productId, int limit, int offset, CancellationToken cancellationToken = default)
     {
         await using var connection = connectionFactory.CreateConnection();
         using var results = await connection.QueryMultipleAsync(new CommandDefinition("""
-            SELECT count(*) FROM public.product_review WHERE product_id = @ListingId AND status = 'approved';
+            SELECT count(*) FROM public.product_review WHERE product_id = @ProductId AND status = 'approved';
 
             SELECT r.id AS Id, r.object_id AS ReviewId, r.reviewer_name AS ReviewerName, r.rating::int AS Rating,
                    r.is_recommended AS IsRecommended, r.comment AS Comment,
                    (r.order_id IS NOT NULL) AS IsVerifiedPurchase, r.created_at AS CreatedAt
             FROM public.product_review r
-            WHERE r.product_id = @ListingId AND r.status = 'approved'
+            WHERE r.product_id = @ProductId AND r.status = 'approved'
             ORDER BY r.created_at DESC, r.id DESC
             LIMIT @Limit OFFSET @Offset;
-            """, new { ListingId = listingId, Limit = limit, Offset = offset }, cancellationToken: cancellationToken));
+            """, new { ProductId = productId, Limit = limit, Offset = offset }, cancellationToken: cancellationToken));
         var total = await results.ReadSingleAsync<long>();
         var rows = (await results.ReadAsync<ReviewRow>()).AsList();
 
@@ -463,20 +416,19 @@ public sealed class ThinkCartCatalogRepository(IDbConnectionFactory connectionFa
         return new PagedResult<Review> { Items = reviews, TotalCount = (int)total, Limit = limit, Offset = offset };
     }
 
-    public async Task<long?> FindDeliveredOrderAsync(int customerId, int listingId, CancellationToken cancellationToken = default)
+    public async Task<long?> FindDeliveredOrderAsync(int customerId, int productId, CancellationToken cancellationToken = default)
     {
         await using var connection = connectionFactory.CreateConnection();
         return await connection.QuerySingleOrDefaultAsync<long?>(new CommandDefinition("""
             SELECT o.id
             FROM public.ecom_order o
             JOIN public.ecom_order_item oi ON oi.order_id = o.id
-            JOIN public.product sp ON sp.product_id = oi.product_id
             WHERE o.customer_id = @CustomerId
               AND o.status = 'delivered'
-              AND coalesce(sp.parent_product_id, sp.product_id) = @ListingId
+              AND oi.product_id = @ProductId
             ORDER BY o.delivered_at DESC NULLS LAST, o.id DESC
             LIMIT 1
-            """, new { CustomerId = customerId, ListingId = listingId }, cancellationToken: cancellationToken));
+            """, new { CustomerId = customerId, ProductId = productId }, cancellationToken: cancellationToken));
     }
 
     public async Task<Review> CreateReviewAsync(ReviewDraft draft, CancellationToken cancellationToken = default)
@@ -489,11 +441,11 @@ public sealed class ThinkCartCatalogRepository(IDbConnectionFactory connectionFa
             INSERT INTO public.product_review
                 (product_id, customer_id, order_id, reviewer_name, reviewer_email, rating, is_recommended, comment, status)
             VALUES
-                (@ListingId, @CustomerId, @OrderId, @ReviewerName, @ReviewerEmail, @Rating, @IsRecommended, @Comment, 'pending')
+                (@ProductId, @CustomerId, @OrderId, @ReviewerName, @ReviewerEmail, @Rating, @IsRecommended, @Comment, 'pending')
             RETURNING id, object_id, created_at
             """, new
         {
-            draft.ListingId,
+            draft.ProductId,
             draft.CustomerId,
             draft.OrderId,
             draft.ReviewerName,
@@ -549,16 +501,16 @@ public sealed class ThinkCartCatalogRepository(IDbConnectionFactory connectionFa
         await using var connection = connectionFactory.CreateConnection();
         await connection.ExecuteAsync(new CommandDefinition("""
             INSERT INTO public.analytics_event
-                (session_id, customer_id, event_name, product_id, product_variant_id, category_id, order_id,
+                (session_id, customer_id, event_name, product_id, category_id, order_id,
                  search_query, quantity, value, page_url, occurred_at)
-            SELECT @SessionId, @CustomerId, e.event_name, e.product_id, e.variant_id, e.category_id,
+            SELECT @SessionId, @CustomerId, e.event_name, e.product_id, e.category_id,
                    (SELECT o.id FROM public.ecom_order o WHERE o.order_number = e.order_number),
                    e.search_query, e.quantity, e.value, e.page_url, e.occurred_at
-            FROM unnest(CAST(@Names AS text[]), CAST(@ProductIds AS integer[]), CAST(@VariantIds AS bigint[]),
+            FROM unnest(CAST(@Names AS text[]), CAST(@ProductIds AS integer[]),
                         CAST(@CategoryIds AS integer[]), CAST(@OrderNumbers AS text[]), CAST(@SearchQueries AS text[]),
                         CAST(@Quantities AS integer[]), CAST(@Values AS numeric[]), CAST(@PageUrls AS text[]),
                         CAST(@OccurredAt AS timestamptz[]))
-                 AS e(event_name, product_id, variant_id, category_id, order_number, search_query,
+                 AS e(event_name, product_id, category_id, order_number, search_query,
                       quantity, value, page_url, occurred_at)
             """, new
         {
@@ -566,7 +518,6 @@ public sealed class ThinkCartCatalogRepository(IDbConnectionFactory connectionFa
             CustomerId = customerId,
             Names = events.Select(e => e.EventName).ToArray(),
             ProductIds = events.Select(e => e.ProductId).ToArray(),
-            VariantIds = events.Select(e => e.VariantId).ToArray(),
             CategoryIds = events.Select(e => e.CategoryId).ToArray(),
             OrderNumbers = events.Select(e => e.OrderNumber).ToArray(),
             SearchQueries = events.Select(e => e.SearchQuery).ToArray(),
@@ -578,9 +529,9 @@ public sealed class ThinkCartCatalogRepository(IDbConnectionFactory connectionFa
     }
 
     private static async Task<Dictionary<int, List<Badge>>> GetBadgesAsync(
-        Npgsql.NpgsqlConnection connection, int[] listingIds, CancellationToken cancellationToken)
+        Npgsql.NpgsqlConnection connection, int[] productIds, CancellationToken cancellationToken)
     {
-        if (listingIds.Length == 0)
+        if (productIds.Length == 0)
             return new Dictionary<int, List<Badge>>();
 
         var rows = await connection.QueryAsync<(int ProductId, string Name, string Slug, string? Color)>(new CommandDefinition("""
@@ -589,7 +540,7 @@ public sealed class ThinkCartCatalogRepository(IDbConnectionFactory connectionFa
             JOIN public.tag t ON t.id = pt.tag_id
             WHERE pt.product_id = ANY(@Ids) AND t.tag_type = 'badge'
             ORDER BY t.name, t.id
-            """, new { Ids = listingIds }, cancellationToken: cancellationToken));
+            """, new { Ids = productIds }, cancellationToken: cancellationToken));
         return rows
             .GroupBy(row => row.ProductId)
             .ToDictionary(
@@ -598,13 +549,13 @@ public sealed class ThinkCartCatalogRepository(IDbConnectionFactory connectionFa
     }
 
     /// <summary>
-    /// The CTE (ending in f: one row per visible listing with its default size priced now, after the
-    /// filters) and the ORDER BY for a card list.
+    /// The CTE (ending in f: one row per visible product priced now, after the filters) and the ORDER BY
+    /// for a card list.
     /// </summary>
     private static (string Cte, string OrderBy) BuildCardQuery(ProductCardQuery query)
     {
         var ctes = new List<string>();
-        var listingFilters = new StringBuilder();
+        var productFilters = new StringBuilder();
         var cardFilters = new StringBuilder();
         var withSales = query.Sort == ProductSorts.BestSelling || query.SoldOnly;
 
@@ -624,11 +575,11 @@ public sealed class ThinkCartCatalogRepository(IDbConnectionFactory connectionFa
                     JOIN cat ON c.parent_category_id = cat.category_id
                     WHERE c.organization_id = @Org AND c.is_active)
                 """);
-            listingFilters.Append("""
+            productFilters.Append("""
 
-                AND (l.category_id IN (SELECT category_id FROM cat)
+                AND (p.category_id IN (SELECT category_id FROM cat)
                      OR EXISTS (SELECT 1 FROM public.product_category pc
-                                WHERE pc.product_id = l.product_id AND pc.category_id IN (SELECT category_id FROM cat)))
+                                WHERE pc.product_id = p.product_id AND pc.category_id IN (SELECT category_id FROM cat)))
                 """);
         }
 
@@ -636,96 +587,86 @@ public sealed class ThinkCartCatalogRepository(IDbConnectionFactory connectionFa
         {
             ctes.Add($"""
                 sales AS (
-                    SELECT coalesce(sp.parent_product_id, sp.product_id) AS listing_id, sum(oi.quantity) AS units
+                    SELECT oi.product_id, sum(oi.quantity) AS units
                     FROM public.ecom_order_item oi
                     JOIN public.ecom_order o ON o.id = oi.order_id
-                    JOIN public.product sp ON sp.product_id = oi.product_id AND sp.organization_id = @Org
                     WHERE {ThinkCartSql.BookedOrder}
                       AND (CAST(@SalesSinceDays AS integer) IS NULL
                            OR o.placed_at >= now() - make_interval(days => CAST(@SalesSinceDays AS integer)))
-                    GROUP BY 1)
+                    GROUP BY oi.product_id)
                 """);
         }
 
         if (query.Search is not null)
-            listingFilters.Append("""
+            productFilters.Append("""
 
-                AND (l.product_name ILIKE @Pattern OR l.product_name_local ILIKE @Pattern OR b.brand_name ILIKE @Pattern)
+                AND (p.product_name ILIKE @Pattern OR p.product_name_local ILIKE @Pattern OR b.brand_name ILIKE @Pattern
+                     OR p.pack_label ILIKE @Pattern)
                 """);
         if (query.BrandSlug is not null)
-            listingFilters.Append("\nAND lower(b.slug) = lower(@BrandSlug)");
+            productFilters.Append("\nAND lower(b.slug) = lower(@BrandSlug)");
         if (query.BrandId is not null)
-            listingFilters.Append("\nAND l.brand_id = @BrandId AND b.brand_id IS NOT NULL");
+            productFilters.Append("\nAND p.brand_id = @BrandId AND b.brand_id IS NOT NULL");
         if (query.TagSlug is not null)
-            listingFilters.Append("""
+            productFilters.Append("""
 
                 AND EXISTS (SELECT 1 FROM public.product_tag pt JOIN public.tag t ON t.id = pt.tag_id
-                            WHERE pt.product_id = l.product_id AND lower(t.slug) = lower(@TagSlug))
+                            WHERE pt.product_id = p.product_id AND lower(t.slug) = lower(@TagSlug))
                 """);
         if (query.FeaturedOnly)
-            listingFilters.Append("\nAND l.is_featured");
+            productFilters.Append("\nAND p.is_featured");
         if (query.Ids is not null)
-            listingFilters.Append("\nAND l.product_id = ANY(@Ids)");
+            productFilters.Append("\nAND p.product_id = ANY(@Ids)");
         if (query.ExcludeIds is { Count: > 0 })
-            listingFilters.Append("\nAND l.product_id <> ALL(@ExcludeIds)");
+            productFilters.Append("\nAND p.product_id <> ALL(@ExcludeIds)");
 
         if (query.MinPrice is not null)
-            cardFilters.Append("\nAND d.price >= @MinPrice");
+            cardFilters.Append("\nAND v.price >= @MinPrice");
         if (query.MaxPrice is not null)
-            cardFilters.Append("\nAND d.price <= @MaxPrice");
+            cardFilters.Append("\nAND v.price <= @MaxPrice");
         if (query.SoldOnly)
             cardFilters.Append("\nAND coalesce(s.units, 0) > 0");
 
         ctes.Add($"""
             v AS (
-                SELECT pv.id AS variant_id,
-                       l.product_id AS listing_id,
-                       pv.title,
-                       pv.is_default,
-                       pv.sort_order AS variant_sort,
+                SELECT p.product_id,
+                       p.slug,
+                       p.product_name,
+                       p.product_name_local,
+                       p.pack_label,
+                       {ThinkCartSql.MainImage} AS image_url,
                        coalesce(cp.sale_price, round(p.sale_price, 2)) AS price,
-                       coalesce(pv.compare_at_price, round(p.mrp, 2)) AS compare_raw,
-                       (coalesce(st.available, 0) > 0 OR pv.allow_backorder OR p.product_type <> 'Stock') AS in_stock,
-                       p.image_url AS size_image_url,
-                       l.slug,
-                       l.product_name,
-                       l.product_name_local,
-                       l.image_url AS listing_image_url,
-                       l.is_featured,
-                       l.sort_order AS listing_sort,
-                       coalesce(l.published_at, l.created_at) AS listed_at,
+                       coalesce(p.compare_at_price, round(p.mrp, 2)) AS compare_raw,
+                       (coalesce(st.available, 0) > 0 OR p.allow_backorder OR p.product_type <> 'Stock') AS in_stock,
+                       p.is_featured,
+                       p.sort_order AS product_sort,
+                       coalesce(p.published_at, p.created_at) AS listed_at,
                        b.brand_name
-                FROM public.product_variant pv
-                {ThinkCartSql.VariantJoins}
-                LEFT JOIN public.brand b ON b.brand_id = l.brand_id AND b.organization_id = @Org
-                WHERE {ThinkCartSql.Visible}{listingFilters})
-            """);
-        ctes.Add("""
-            d AS (
-                SELECT DISTINCT ON (v.listing_id) v.*, count(*) OVER (PARTITION BY v.listing_id) AS variant_count
-                FROM v
-                ORDER BY v.listing_id, v.is_default DESC, v.variant_sort, v.variant_id)
+                FROM public.product p
+                {ThinkCartSql.PriceJoins}
+                LEFT JOIN public.brand b ON b.brand_id = p.brand_id AND b.organization_id = @Org
+                WHERE p.organization_id = @Org AND {ThinkCartSql.Visible}{productFilters})
             """);
         ctes.Add($"""
             f AS (
-                SELECT d.*{(withSales ? ", coalesce(s.units, 0) AS units" : "")}
-                FROM d
-                {(withSales ? "LEFT JOIN sales s ON s.listing_id = d.listing_id" : "")}
+                SELECT v.*{(withSales ? ", coalesce(s.units, 0) AS units" : "")}
+                FROM v
+                {(withSales ? "LEFT JOIN sales s ON s.product_id = v.product_id" : "")}
                 WHERE true{cardFilters})
             """);
 
         var orderBy = query.Sort switch
         {
-            ProductSorts.Newest => "f.listed_at DESC, f.listing_id DESC",
-            ProductSorts.PriceAsc => "f.price, f.listing_id",
-            ProductSorts.PriceDesc => "f.price DESC, f.listing_id",
-            ProductSorts.BestSelling => "f.units DESC, f.is_featured DESC, f.listing_sort, f.listing_id DESC",
-            ProductSorts.Name => "lower(f.product_name), f.listing_id",
+            ProductSorts.Newest => "f.listed_at DESC, f.product_id DESC",
+            ProductSorts.PriceAsc => "f.price, f.product_id",
+            ProductSorts.PriceDesc => "f.price DESC, f.product_id",
+            ProductSorts.BestSelling => "f.units DESC, f.is_featured DESC, f.product_sort, f.product_id DESC",
+            ProductSorts.Name => "lower(f.product_name), f.product_id",
             ProductSorts.IdOrder when query.Ids is not null =>
-                "array_position(CAST(@Ids AS integer[]), f.listing_id), f.listing_id",
+                "array_position(CAST(@Ids AS integer[]), f.product_id), f.product_id",
             ProductSorts.Suggest =>
-                "(f.product_name ILIKE @Prefix) DESC, f.is_featured DESC, lower(f.product_name), f.listing_id",
-            _ => "f.is_featured DESC, f.listing_sort, f.listed_at DESC, f.listing_id DESC"
+                "(f.product_name ILIKE @Prefix) DESC, f.is_featured DESC, lower(f.product_name), f.product_id",
+            _ => "f.is_featured DESC, f.product_sort, f.listed_at DESC, f.product_id DESC"
         };
 
         var recursive = query.CategorySlug is not null || query.CategoryId is not null ? "RECURSIVE " : "";
@@ -738,11 +679,9 @@ public sealed class ThinkCartCatalogRepository(IDbConnectionFactory connectionFa
         public string Slug { get; set; } = string.Empty;
         public string Name { get; set; } = string.Empty;
         public string? NameLocal { get; set; }
+        public string? PackLabel { get; set; }
         public string? ImageUrl { get; set; }
         public string? BrandName { get; set; }
-        public long DefaultVariantId { get; set; }
-        public string VariantTitle { get; set; } = string.Empty;
-        public int VariantCount { get; set; }
         public decimal Price { get; set; }
         public decimal? CompareAtRaw { get; set; }
         public bool InStock { get; set; }
@@ -750,12 +689,10 @@ public sealed class ThinkCartCatalogRepository(IDbConnectionFactory connectionFa
         public int ReviewCount { get; set; }
     }
 
-    private sealed class DetailHeader
+    /// <summary>The product priced now, with its page fields.</summary>
+    private sealed class DetailHeader : ProductLine
     {
-        public int ProductId { get; set; }
         public Guid ObjectId { get; set; }
-        public string Slug { get; set; } = string.Empty;
-        public string Name { get; set; } = string.Empty;
         public string? NameLocal { get; set; }
         public string? ShortDescription { get; set; }
         public string? Description { get; set; }
@@ -763,14 +700,15 @@ public sealed class ThinkCartCatalogRepository(IDbConnectionFactory connectionFa
         public string? CountryOfOrigin { get; set; }
         public string? MetaTitle { get; set; }
         public string? MetaDescription { get; set; }
-        public int? CategoryId { get; set; }
         public int? BrandId { get; set; }
-        public string? ImageUrl { get; set; }
+
+        /// <summary>product.image_url (ImageUrl prefers the gallery's primary picture).</summary>
+        public string? ErpImageUrl { get; set; }
     }
 
-    private sealed class ListingRow
+    private sealed class ProductRefRow
     {
-        public int ListingId { get; set; }
+        public int ProductId { get; set; }
         public int? CategoryId { get; set; }
     }
 

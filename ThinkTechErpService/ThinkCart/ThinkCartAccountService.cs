@@ -157,21 +157,16 @@ public sealed partial class ThinkCartAccountService(
     public async Task<bool> AddToWishlistAsync(
         int organizationId, int customerId, int productId, CancellationToken cancellationToken = default)
     {
-        // A size is saved as its listing, like the cards show it.
-        var listingId = await customers.GetListingIdAsync(organizationId, productId, cancellationToken);
-        if (listingId is null)
+        if (!await customers.ProductExistsAsync(organizationId, productId, cancellationToken))
             return false;
 
-        await customers.AddToWishlistAsync(customerId, listingId.Value, cancellationToken);
+        await customers.AddToWishlistAsync(customerId, productId, cancellationToken);
         return true;
     }
 
-    public async Task RemoveFromWishlistAsync(
+    public Task RemoveFromWishlistAsync(
         int organizationId, int customerId, int productId, CancellationToken cancellationToken = default)
-    {
-        var listingId = await customers.GetListingIdAsync(organizationId, productId, cancellationToken) ?? productId;
-        await customers.RemoveFromWishlistAsync(customerId, listingId, cancellationToken);
-    }
+        => customers.RemoveFromWishlistAsync(customerId, productId, cancellationToken);
 
     private async Task NormalizeAsync(CustomerAddressUpsertRequest request, CancellationToken cancellationToken)
     {

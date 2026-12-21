@@ -30,9 +30,9 @@ public interface IThinkCartCatalogService
     Task RecordEventsAsync(
         int? customerId, AnalyticsEventBatch batch, CancellationToken cancellationToken = default);
 
-    /// <summary>Cards for these listings, in this order (invisible ones are left out).</summary>
+    /// <summary>Cards for these products, in this order (invisible ones are left out).</summary>
     Task<IReadOnlyList<ProductCard>> GetCardsAsync(
-        int organizationId, IReadOnlyList<int> listingIds, int limit, CancellationToken cancellationToken = default);
+        int organizationId, IReadOnlyList<int> productIds, int limit, CancellationToken cancellationToken = default);
 }
 
 /// <summary>GET /products filters: category, brand and tag are slugs.</summary>
@@ -65,7 +65,7 @@ public sealed partial class ThinkCartCatalogService(IThinkCartCatalogRepository 
         var banners = await catalog.GetBannersAsync(["home_hero", "home_middle"], cancellationToken);
         var categories = await catalog.GetCategoriesAsync(organizationId, cancellationToken);
 
-        // Best sellers of the last 90 days (booked units); the featured listings until there are sales.
+        // Best sellers of the last 90 days (booked units); the featured products until there are sales.
         var topSelling = (await catalog.GetProductCardsAsync(organizationId, new ProductCardQuery
         {
             Sort = ProductSorts.BestSelling,
@@ -161,22 +161,22 @@ public sealed partial class ThinkCartCatalogService(IThinkCartCatalogRepository 
     public async Task<IReadOnlyList<ProductCard>?> GetRelatedProductsAsync(
         int organizationId, string slug, int limit, CancellationToken cancellationToken = default)
     {
-        var listing = await catalog.GetVisibleListingAsync(organizationId, slug.Trim(), cancellationToken);
-        if (listing is null)
+        var product = await catalog.GetVisibleProductAsync(organizationId, slug.Trim(), cancellationToken);
+        if (product is null)
             return null;
 
         // product_relation 'related' first, then the rest of the same category.
         var related = await GetCardsAsync(
             organizationId,
-            await catalog.GetRelatedListingIdsAsync([listing.ListingId], ["related"], cancellationToken),
+            await catalog.GetRelatedProductIdsAsync([product.ProductId], ["related"], cancellationToken),
             limit, cancellationToken);
-        if (related.Count >= limit || listing.CategoryId is null)
+        if (related.Count >= limit || product.CategoryId is null)
             return related;
 
         var sameCategory = await catalog.GetProductCardsAsync(organizationId, new ProductCardQuery
         {
-            CategoryId = listing.CategoryId,
-            ExcludeIds = related.Select(card => card.ProductId).Append(listing.ListingId).ToList(),
+            CategoryId = product.CategoryId,
+            ExcludeIds = related.Select(card => card.ProductId).Append(product.ProductId).ToList(),
             Limit = limit - related.Count
         }, false, cancellationToken);
         return related.Concat(sameCategory.Items).ToList();
@@ -185,16 +185,16 @@ public sealed partial class ThinkCartCatalogService(IThinkCartCatalogRepository 
     public async Task<PagedResult<Review>?> GetReviewsAsync(
         int organizationId, string slug, int limit, int offset, CancellationToken cancellationToken = default)
     {
-        var listing = await catalog.GetVisibleListingAsync(organizationId, slug.Trim(), cancellationToken);
-        return listing is null ? null : await catalog.GetReviewsAsync(listing.ListingId, limit, offset, cancellationToken);
+        var product = await catalog.GetVisibleProductAsync(organizationId, slug.Trim(), cancellationToken);
+        return product is null ? null : await catalog.GetReviewsAsync(product.ProductId, limit, offset, cancellationToken);
     }
 
     public async Task<Review?> CreateReviewAsync(
         int organizationId, int? customerId, string slug, ReviewCreateRequest request,
         CancellationToken cancellationToken = default)
     {
-        var listing = await catalog.GetVisibleListingAsync(organizationId, slug.Trim(), cancellationToken);
-        if (listing is null)
+        var product = await catalog.GetVisibleProductAsync(organizationId, slug.Trim(), cancellationToken);
+        if (product is null)
             return null;
 
         var reviewerName = Clean(request.ReviewerName) ?? throw new BusinessRuleException("Your name is required.");
@@ -216,12 +216,12 @@ public sealed partial class ThinkCartCatalogService(IThinkCartCatalogRepository 
 
         // Verified purchase: the signed-in customer has a delivered order with a size of this product.
         var orderId = customerId is int id
-            ? await catalog.FindDeliveredOrderAsync(id, listing.ListingId, cancellationToken)
+            ? await catalog.FindDeliveredOrderAsync(id, product.ProductId, cancellationToken)
             : null;
 
         return await catalog.CreateReviewAsync(new ReviewDraft
         {
-            ListingId = listing.ListingId,
+            ProductId = product.ProductId,
             CustomerId = customerId,
             OrderId = orderId,
             ReviewerName = reviewerName,
@@ -288,14 +288,14 @@ public sealed partial class ThinkCartCatalogService(IThinkCartCatalogRepository 
     }
 
     public async Task<IReadOnlyList<ProductCard>> GetCardsAsync(
-        int organizationId, IReadOnlyList<int> listingIds, int limit, CancellationToken cancellationToken = default)
+        int organizationId, IReadOnlyList<int> productIds, int limit, CancellationToken cancellationToken = default)
     {
-        if (listingIds.Count == 0 || limit <= 0)
+        if (productIds.Count == 0 || limit <= 0)
             return [];
 
         return (await catalog.GetProductCardsAsync(organizationId, new ProductCardQuery
         {
-            Ids = listingIds.Distinct().ToList(),
+            Ids = productIds.Distinct().ToList(),
             Sort = ProductSorts.IdOrder,
             Limit = limit
         }, false, cancellationToken)).Items;
@@ -362,7 +362,7 @@ public sealed partial class ThinkCartCatalogService(IThinkCartCatalogRepository 
         }
         catch (JsonException)
         {
-            // Unreadable rules: the collection shows the featured listings.
+            // Unreadable rules: the collection shows the featured products.
         }
 
         return query;

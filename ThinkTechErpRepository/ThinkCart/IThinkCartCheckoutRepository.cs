@@ -27,10 +27,10 @@ public interface IThinkCartCheckoutRepository
 
     /// <summary>
     /// An active coupon by code (case-insensitive) with its usage, the customer's usage and order count (when the
-    /// customer is known) and which of these listings it applies to.
+    /// customer is known) and which of these products it applies to.
     /// </summary>
     Task<CouponInfo?> GetCouponAsync(
-        int organizationId, string code, int? customerId, IReadOnlyList<int> listingIds,
+        int organizationId, string code, int? customerId, IReadOnlyList<int> productIds,
         CancellationToken cancellationToken = default);
 
     /// <summary>

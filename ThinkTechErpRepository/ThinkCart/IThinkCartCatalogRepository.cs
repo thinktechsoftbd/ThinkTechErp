@@ -34,27 +34,27 @@ public interface IThinkCartCatalogRepository
     /// <summary>A manual collection's products in their sort order.</summary>
     Task<IReadOnlyList<int>> GetCollectionProductIdsAsync(int collectionId, CancellationToken cancellationToken = default);
 
-    /// <summary>Visible listings as cards (default size priced now), filtered, sorted and paged.</summary>
+    /// <summary>Visible products as cards (priced now), filtered, sorted and paged.</summary>
     Task<PagedResult<ProductCard>> GetProductCardsAsync(
         int organizationId, ProductCardQuery query, bool includeTotal, CancellationToken cancellationToken = default);
 
-    /// <summary>A visible listing's page, without frequently bought together; null when not on sale.</summary>
+    /// <summary>A visible product's page, without frequently bought together; null when not on sale.</summary>
     Task<ProductDetailData?> GetProductDetailAsync(
         int organizationId, string slug, CancellationToken cancellationToken = default);
 
-    /// <summary>A visible listing by slug: its id and reporting category; null when not on sale.</summary>
-    Task<ListingRef?> GetVisibleListingAsync(int organizationId, string slug, CancellationToken cancellationToken = default);
+    /// <summary>A visible product by slug: its id and reporting category; null when not on sale.</summary>
+    Task<ProductRef?> GetVisibleProductAsync(int organizationId, string slug, CancellationToken cancellationToken = default);
 
-    /// <summary>Products related to these listings (product_relation), by type order then sort order.</summary>
-    Task<IReadOnlyList<int>> GetRelatedListingIdsAsync(
-        IReadOnlyList<int> listingIds, IReadOnlyList<string> relationTypes, CancellationToken cancellationToken = default);
+    /// <summary>Products related to these products (product_relation), by type order then sort order.</summary>
+    Task<IReadOnlyList<int>> GetRelatedProductIdsAsync(
+        IReadOnlyList<int> productIds, IReadOnlyList<string> relationTypes, CancellationToken cancellationToken = default);
 
     /// <summary>Approved reviews, newest first.</summary>
     Task<PagedResult<Review>> GetReviewsAsync(
-        int listingId, int limit, int offset, CancellationToken cancellationToken = default);
+        int productId, int limit, int offset, CancellationToken cancellationToken = default);
 
-    /// <summary>The customer's latest delivered order with a size of this listing (verified purchase).</summary>
-    Task<long?> FindDeliveredOrderAsync(int customerId, int listingId, CancellationToken cancellationToken = default);
+    /// <summary>The customer's latest delivered order with this product (verified purchase).</summary>
+    Task<long?> FindDeliveredOrderAsync(int customerId, int productId, CancellationToken cancellationToken = default);
 
     Task<Review> CreateReviewAsync(ReviewDraft draft, CancellationToken cancellationToken = default);
 
@@ -65,13 +65,13 @@ public interface IThinkCartCatalogRepository
         CancellationToken cancellationToken = default);
 }
 
-public sealed record ListingRef(int ListingId, int? CategoryId);
+public sealed record ProductRef(int ProductId, int? CategoryId);
 
 public sealed record ProductDetailData(ProductDetail Detail, IReadOnlyList<int> FrequentlyBoughtTogetherIds);
 
 public sealed class ReviewDraft
 {
-    public int ListingId { get; set; }
+    public int ProductId { get; set; }
     public int? CustomerId { get; set; }
     public long? OrderId { get; set; }
     public string ReviewerName { get; set; } = string.Empty;

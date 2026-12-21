@@ -17,7 +17,7 @@ public interface IThinkCartCartService
         int organizationId, int? customerId, Guid cartId, CartLineInput input, CancellationToken cancellationToken = default);
 
     Task<Cart?> RemoveItemAsync(
-        int organizationId, int? customerId, Guid cartId, long variantId, CancellationToken cancellationToken = default);
+        int organizationId, int? customerId, Guid cartId, int productId, CancellationToken cancellationToken = default);
 
     /// <returns>False when the cart doesn't exist or became an order.</returns>
     Task<bool> UpdateContactAsync(Guid cartId, CartContactRequest request, CancellationToken cancellationToken = default);
@@ -35,22 +35,22 @@ public sealed class ThinkCartCartService(
     public async Task<Cart> CreateCartAsync(
         int organizationId, int? customerId, CartCreateRequest request, CancellationToken cancellationToken = default)
     {
-        // The same size twice counts once, with the quantities added up.
+        // The same product twice counts once, with the quantities added up.
         var wanted = (request.Items ?? [])
             .Where(item => item.Quantity > 0)
-            .GroupBy(item => item.VariantId)
-            .Select(group => (VariantId: group.Key, Quantity: group.Sum(item => item.Quantity)))
+            .GroupBy(item => item.ProductId)
+            .Select(group => (ProductId: group.Key, Quantity: group.Sum(item => item.Quantity)))
             .ToList();
 
-        var variants = (await carts.GetVariantsAsync(
-                organizationId, wanted.Select(item => item.VariantId).ToList(), cancellationToken))
-            .ToDictionary(line => line.VariantId);
+        var products = (await carts.GetProductsAsync(
+                organizationId, wanted.Select(item => item.ProductId).ToList(), cancellationToken))
+            .ToDictionary(line => line.ProductId);
 
-        var lines = new List<VariantLine>();
-        foreach (var (variantId, quantity) in wanted)
+        var lines = new List<ProductLine>();
+        foreach (var (productId, quantity) in wanted)
         {
-            if (!variants.TryGetValue(variantId, out var line))
-                throw new BusinessRuleException($"Product variant {variantId} isn't available.");
+            if (!products.TryGetValue(productId, out var line))
+                throw new BusinessRuleException($"Product {productId} isn't available.");
 
             line.Quantity = ThinkCartPricingEngine.ClampQuantity(line, Math.Min(quantity, ThinkCartRules.MaxCartQuantity));
             ThinkCartPricingEngine.EnsureAvailable(line, line.Quantity);
@@ -80,15 +80,15 @@ public sealed class ThinkCartCartService(
 
         if (input.Quantity <= 0)
         {
-            await carts.RemoveItemAsync(cart.Id, input.VariantId, customerId, cancellationToken);
+            await carts.RemoveItemAsync(cart.Id, input.ProductId, customerId, cancellationToken);
         }
         else
         {
-            var line = (await carts.GetVariantsAsync(organizationId, [input.VariantId], cancellationToken)).SingleOrDefault()
-                       ?? throw new BusinessRuleException($"Product variant {input.VariantId} isn't available.");
+            var line = (await carts.GetProductsAsync(organizationId, [input.ProductId], cancellationToken)).SingleOrDefault()
+                       ?? throw new BusinessRuleException($"Product {input.ProductId} isn't available.");
             var quantity = ThinkCartPricingEngine.ClampQuantity(line, Math.Min(input.Quantity, ThinkCartRules.MaxCartQuantity));
             ThinkCartPricingEngine.EnsureAvailable(line, quantity);
-            await carts.SetItemAsync(cart.Id, line.VariantId, quantity, line.Price, customerId, cancellationToken);
+            await carts.SetItemAsync(cart.Id, line.ProductId, quantity, line.Price, customerId, cancellationToken);
         }
 
         return ThinkCartPricingEngine.ToCart(
@@ -96,13 +96,13 @@ public sealed class ThinkCartCartService(
     }
 
     public async Task<Cart?> RemoveItemAsync(
-        int organizationId, int? customerId, Guid cartId, long variantId, CancellationToken cancellationToken = default)
+        int organizationId, int? customerId, Guid cartId, int productId, CancellationToken cancellationToken = default)
     {
         var cart = await carts.GetCartAsync(cartId, cancellationToken);
         if (cart is not { IsOpen: true })
             return null;
 
-        await carts.RemoveItemAsync(cart.Id, variantId, customerId, cancellationToken);
+        await carts.RemoveItemAsync(cart.Id, productId, customerId, cancellationToken);
         return ThinkCartPricingEngine.ToCart(
             cart.ObjectId, await carts.GetCartLinesAsync(organizationId, cart.Id, cancellationToken));
     }
@@ -130,10 +130,10 @@ public sealed class ThinkCartCartService(
             return null;
 
         var inCart = (await carts.GetCartLinesAsync(organizationId, cart.Id, cancellationToken))
-            .Select(line => line.ListingId)
+            .Select(line => line.ProductId)
             .Distinct()
             .ToList();
-        var ids = await catalog.GetRelatedListingIdsAsync(
+        var ids = await catalog.GetRelatedProductIdsAsync(
             inCart, ["frequently_bought_together", "related"], cancellationToken);
         return await catalogService.GetCardsAsync(organizationId, ids, limit, cancellationToken);
     }

@@ -30,7 +30,7 @@ public sealed class OrderDetail : OrderSummary
 public sealed class OrderItemView
 {
     public string ProductName { get; set; } = string.Empty;
-    public string VariantTitle { get; set; } = string.Empty;
+    public string? PackLabel { get; set; }
     public string Sku { get; set; } = string.Empty;
     public string? Slug { get; set; }
     public string? ImageUrl { get; set; }

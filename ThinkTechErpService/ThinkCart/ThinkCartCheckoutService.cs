@@ -68,7 +68,7 @@ public sealed partial class ThinkCartCheckoutService(
         var coupon = code is null
             ? null
             : await checkout.GetCouponAsync(
-                organizationId, code, customerId, lines.Select(line => line.ListingId).Distinct().ToList(), cancellationToken);
+                organizationId, code, customerId, lines.Select(line => line.ProductId).Distinct().ToList(), cancellationToken);
         var outcome = ThinkCartPricingEngine.EvaluateCoupon(code, coupon, lines, subtotal, DateTime.UtcNow);
         var fee = outcome.FreeShipping ? 0 : ThinkCartPricingEngine.ShippingFee(zone, weight, subtotal);
 

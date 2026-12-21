@@ -7,21 +7,21 @@ namespace ThinkTechErpService.ThinkCart;
 
 /// <summary>The result of checking a coupon against a cart.</summary>
 internal sealed record CouponOutcome(
-    CouponInfo? Coupon, decimal Discount, bool FreeShipping, string? Message, IReadOnlyDictionary<long, decimal> Shares)
+    CouponInfo? Coupon, decimal Discount, bool FreeShipping, string? Message, IReadOnlyDictionary<int, decimal> Shares)
 {
-    public static readonly CouponOutcome None = new(null, 0, false, null, new Dictionary<long, decimal>());
+    public static readonly CouponOutcome None = new(null, 0, false, null, new Dictionary<int, decimal>());
 
     public bool Applied => Coupon is not null;
 
-    public static CouponOutcome Rejected(string message) => new(null, 0, false, message, new Dictionary<long, decimal>());
+    public static CouponOutcome Rejected(string message) => new(null, 0, false, message, new Dictionary<int, decimal>());
 }
 
 /// <summary>Cart, quote and order money rules: line totals, shipping bands and coupons.</summary>
 internal static class ThinkCartPricingEngine
 {
-    public static decimal Subtotal(IEnumerable<VariantLine> lines) => lines.Sum(line => line.LineTotal);
+    public static decimal Subtotal(IEnumerable<ProductLine> lines) => lines.Sum(line => line.LineTotal);
 
-    public static int TotalWeight(IEnumerable<VariantLine> lines) => lines.Sum(line => line.WeightG * line.Quantity);
+    public static int TotalWeight(IEnumerable<ProductLine> lines) => lines.Sum(line => line.WeightG * line.Quantity);
 
     /// <summary>
     /// The fee of the weight band the parcel falls in (min ≤ weight ≤ max, the lighter band on a boundary), or
@@ -53,7 +53,7 @@ internal static class ThinkCartPricingEngine
     /// pro rata (by line total), the last line taking the rounding remainder.
     /// </summary>
     public static CouponOutcome EvaluateCoupon(
-        string? requestedCode, CouponInfo? coupon, IReadOnlyList<VariantLine> lines, decimal subtotal, DateTime nowUtc)
+        string? requestedCode, CouponInfo? coupon, IReadOnlyList<ProductLine> lines, decimal subtotal, DateTime nowUtc)
     {
         if (requestedCode is null)
             return CouponOutcome.None;
@@ -73,14 +73,14 @@ internal static class ThinkCartPricingEngine
             return CouponOutcome.Rejected(
                 $"This coupon needs an order of at least {coupon.MinOrderAmount.ToString("0.##", CultureInfo.InvariantCulture)} BDT.");
 
-        var eligibleIds = coupon.EligibleListingIds.ToHashSet();
-        var eligible = lines.Where(line => eligibleIds.Contains(line.ListingId) && line.LineTotal > 0).ToList();
+        var eligibleIds = coupon.EligibleProductIds.ToHashSet();
+        var eligible = lines.Where(line => eligibleIds.Contains(line.ProductId) && line.LineTotal > 0).ToList();
         var eligibleTotal = eligible.Sum(line => line.LineTotal);
         if (eligibleTotal <= 0)
             return CouponOutcome.Rejected("This coupon doesn't apply to the items in your cart.");
 
         if (coupon.DiscountType == "free_shipping")
-            return new CouponOutcome(coupon, 0, true, null, new Dictionary<long, decimal>());
+            return new CouponOutcome(coupon, 0, true, null, new Dictionary<int, decimal>());
 
         var discount = coupon.DiscountType == "percentage"
             ? ThinkCartPricing.Money(eligibleTotal * coupon.DiscountValue / 100m)
@@ -89,7 +89,7 @@ internal static class ThinkCartPricingEngine
             discount = Math.Min(discount, ThinkCartPricing.Money(cap));
         discount = Math.Min(discount, subtotal);
 
-        var shares = new Dictionary<long, decimal>();
+        var shares = new Dictionary<int, decimal>();
         var allocated = 0m;
         for (var index = 0; index < eligible.Count; index++)
         {
@@ -97,7 +97,7 @@ internal static class ThinkCartPricingEngine
             var share = index == eligible.Count - 1
                 ? discount - allocated
                 : ThinkCartPricing.Money(discount * line.LineTotal / eligibleTotal);
-            shares[line.VariantId] = share;
+            shares[line.ProductId] = share;
             allocated += share;
         }
 
@@ -105,7 +105,7 @@ internal static class ThinkCartPricingEngine
     }
 
     /// <summary>The quantity the order limits allow: at least min_order_qty and at most max_order_qty.</summary>
-    public static int ClampQuantity(VariantLine line, int quantity)
+    public static int ClampQuantity(ProductLine line, int quantity)
     {
         if (quantity < line.MinOrderQty)
             quantity = line.MinOrderQty;
@@ -114,8 +114,8 @@ internal static class ThinkCartPricingEngine
         return quantity;
     }
 
-    /// <summary>409 unless the size is on sale and can supply the quantity.</summary>
-    public static void EnsureAvailable(VariantLine line, int quantity)
+    /// <summary>409 unless the product is on sale and can supply the quantity.</summary>
+    public static void EnsureAvailable(ProductLine line, int quantity)
     {
         var name = Describe(line);
         if (!line.IsVisible)
@@ -127,16 +127,15 @@ internal static class ThinkCartPricingEngine
                 $"Only {ThinkCartPricing.Quantity(Math.Max(line.AvailableQuantity, 0)).ToString(CultureInfo.InvariantCulture)} of {name} left in stock.");
     }
 
-    public static string Describe(VariantLine line)
-        => string.IsNullOrWhiteSpace(line.Title) || line.Title == "Default" ? line.Name : $"{line.Name} ({line.Title})";
+    public static string Describe(ProductLine line)
+        => string.IsNullOrWhiteSpace(line.PackLabel) ? line.Name : $"{line.Name} ({line.PackLabel})";
 
-    public static CartItem ToCartItem(VariantLine line) => new()
+    public static CartItem ToCartItem(ProductLine line) => new()
     {
-        VariantId = line.VariantId,
-        ProductId = line.ListingId,
+        ProductId = line.ProductId,
         Slug = line.Slug ?? string.Empty,
         Name = line.Name,
-        VariantTitle = line.Title,
+        PackLabel = line.PackLabel,
         ImageUrl = line.ImageUrl,
         UnitPrice = line.Price,
         CompareAtPrice = ThinkCartPricing.CompareAt(line.Price, line.CompareAtRaw),
@@ -147,7 +146,7 @@ internal static class ThinkCartPricingEngine
         MaxOrderQty = line.MaxOrderQty
     };
 
-    public static Cart ToCart(Guid cartId, IReadOnlyList<VariantLine> lines) => new()
+    public static Cart ToCart(Guid cartId, IReadOnlyList<ProductLine> lines) => new()
     {
         CartId = cartId,
         Items = lines.Select(ToCartItem).ToList(),

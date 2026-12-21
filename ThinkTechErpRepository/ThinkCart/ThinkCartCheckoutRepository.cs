@@ -106,12 +106,12 @@ public sealed class ThinkCartCheckoutRepository(IDbConnectionFactory connectionF
     }
 
     public async Task<CouponInfo?> GetCouponAsync(
-        int organizationId, string code, int? customerId, IReadOnlyList<int> listingIds,
+        int organizationId, string code, int? customerId, IReadOnlyList<int> productIds,
         CancellationToken cancellationToken = default)
     {
         await using var connection = connectionFactory.CreateConnection();
         await connection.OpenAsync(cancellationToken);
-        return await ReadCouponAsync(connection, null, organizationId, code, customerId, listingIds, false, cancellationToken);
+        return await ReadCouponAsync(connection, null, organizationId, code, customerId, productIds, false, cancellationToken);
     }
 
     public async Task<PlaceOrderOutcome> PlaceOrderAsync(
@@ -156,7 +156,7 @@ public sealed class ThinkCartCheckoutRepository(IDbConnectionFactory connectionF
         var coupon = command.CouponCode is null
             ? null
             : await ReadCouponAsync(connection, transaction, command.OrganizationId, command.CouponCode, customerId,
-                lines.Select(line => line.ListingId).Distinct().ToList(), true, cancellationToken);
+                lines.Select(line => line.ProductId).Distinct().ToList(), true, cancellationToken);
 
         // Checks stock, limits and the coupon, and prices the order; throws to reject it (rolls back).
         var pricing = price(new OrderPricingInput { Lines = lines, CustomerId = customerId, Coupon = coupon });
@@ -232,17 +232,17 @@ public sealed class ThinkCartCheckoutRepository(IDbConnectionFactory connectionF
 
         await connection.ExecuteAsync(new CommandDefinition("""
             INSERT INTO public.ecom_order_item
-                (order_id, product_id, product_variant_id, product_name, variant_title, sku, category_id, quantity,
+                (order_id, product_id, product_name, pack_label, sku, category_id, quantity,
                  list_price, unit_price, unit_cost, coupon_discount_share, campaign_id)
-            SELECT @OrderId, line.product_id, line.variant_id, line.product_name, line.variant_title, line.sku,
+            SELECT @OrderId, line.product_id, line.product_name, line.pack_label, line.sku,
                    line.category_id, line.quantity, line.list_price, line.unit_price, line.unit_cost,
                    line.coupon_share, line.campaign_id
-            FROM unnest(CAST(@ProductIds AS integer[]), CAST(@VariantIds AS bigint[]), CAST(@ProductNames AS text[]),
-                        CAST(@VariantTitles AS text[]), CAST(@Skus AS text[]), CAST(@CategoryIds AS integer[]),
+            FROM unnest(CAST(@ProductIds AS integer[]), CAST(@ProductNames AS text[]),
+                        CAST(@PackLabels AS text[]), CAST(@Skus AS text[]), CAST(@CategoryIds AS integer[]),
                         CAST(@Quantities AS integer[]), CAST(@ListPrices AS numeric[]), CAST(@UnitPrices AS numeric[]),
                         CAST(@UnitCosts AS numeric[]), CAST(@CouponShares AS numeric[]), CAST(@CampaignIds AS integer[]))
                  WITH ORDINALITY
-                 AS line(product_id, variant_id, product_name, variant_title, sku, category_id, quantity,
+                 AS line(product_id, product_name, pack_label, sku, category_id, quantity,
                          list_price, unit_price, unit_cost, coupon_share, campaign_id, position)
             ORDER BY line.position;
 
@@ -262,17 +262,16 @@ public sealed class ThinkCartCheckoutRepository(IDbConnectionFactory connectionF
             """, new
         {
             OrderId = order.Id,
-            ProductIds = lines.Select(line => line.SizeProductId).ToArray(),
-            VariantIds = lines.Select(line => line.VariantId).ToArray(),
+            ProductIds = lines.Select(line => line.ProductId).ToArray(),
             ProductNames = lines.Select(line => line.Name).ToArray(),
-            VariantTitles = lines.Select(line => line.Title).ToArray(),
+            PackLabels = lines.Select(line => line.PackLabel).ToArray(),
             Skus = lines.Select(line => line.Sku).ToArray(),
             CategoryIds = lines.Select(line => line.CategoryId).ToArray(),
             Quantities = lines.Select(line => line.Quantity).ToArray(),
             ListPrices = lines.Select(line => line.ListPrice).ToArray(),
             UnitPrices = lines.Select(line => line.Price).ToArray(),
             UnitCosts = lines.Select(line => line.UnitCost).ToArray(),
-            CouponShares = lines.Select(line => pricing.CouponShares.GetValueOrDefault(line.VariantId)).ToArray(),
+            CouponShares = lines.Select(line => pricing.CouponShares.GetValueOrDefault(line.ProductId)).ToArray(),
             CampaignIds = lines.Select(line => line.CampaignId).ToArray(),
             CustomerId = customerId,
             CartId = cart.Id,
@@ -321,7 +320,7 @@ public sealed class ThinkCartCheckoutRepository(IDbConnectionFactory connectionF
 
     private static async Task<CouponInfo?> ReadCouponAsync(
         NpgsqlConnection connection, NpgsqlTransaction? transaction, int organizationId, string code, int? customerId,
-        IReadOnlyList<int> listingIds, bool lockRow, CancellationToken cancellationToken)
+        IReadOnlyList<int> productIds, bool lockRow, CancellationToken cancellationToken)
     {
         // Locked while placing an order so two orders can't both take the coupon's last use.
         var coupon = await connection.QuerySingleOrDefaultAsync<CouponInfo>(new CommandDefinition($"""
@@ -354,32 +353,32 @@ public sealed class ThinkCartCheckoutRepository(IDbConnectionFactory connectionF
                 SELECT c.category_id FROM public.category c
                 JOIN cats ON c.parent_category_id = cats.category_id
                 WHERE c.organization_id = @Org)
-            SELECT l.product_id
-            FROM public.product l
-            WHERE l.organization_id = @Org
-              AND l.product_id = ANY(@ListingIds)
+            SELECT p.product_id
+            FROM public.product p
+            WHERE p.organization_id = @Org
+              AND p.product_id = ANY(@ProductIds)
               AND (@AppliesTo = 'all'
                    OR (@AppliesTo = 'products' AND EXISTS (
                            SELECT 1 FROM public.coupon_product cp
-                           WHERE cp.coupon_id = @CouponId AND cp.product_id = l.product_id))
+                           WHERE cp.coupon_id = @CouponId AND cp.product_id = p.product_id))
                    OR (@AppliesTo = 'categories' AND (
-                           l.category_id IN (SELECT category_id FROM cats)
+                           p.category_id IN (SELECT category_id FROM cats)
                            OR EXISTS (SELECT 1 FROM public.product_category pc
-                                      WHERE pc.product_id = l.product_id
+                                      WHERE pc.product_id = p.product_id
                                         AND pc.category_id IN (SELECT category_id FROM cats)))));
             """, new
         {
             CouponId = coupon.Id,
             CustomerId = customerId,
             Org = organizationId,
-            ListingIds = listingIds.ToArray(),
+            ProductIds = productIds.ToArray(),
             coupon.AppliesTo
         }, transaction, cancellationToken: cancellationToken));
 
         coupon.TimesUsed = await results.ReadSingleAsync<int>();
         coupon.TimesUsedByCustomer = await results.ReadSingleAsync<int?>();
         coupon.CustomerOrderCount = await results.ReadSingleAsync<int?>();
-        coupon.EligibleListingIds = (await results.ReadAsync<int>()).AsList();
+        coupon.EligibleProductIds = (await results.ReadAsync<int>()).AsList();
         return coupon;
     }
 

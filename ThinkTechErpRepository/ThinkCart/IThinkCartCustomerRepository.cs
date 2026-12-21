@@ -79,12 +79,12 @@ public interface IThinkCartCustomerRepository
         int customerId, Guid addressId, CustomerAddressUpsertRequest request, CancellationToken cancellationToken = default);
     Task<bool> DeleteAddressAsync(int customerId, Guid addressId, CancellationToken cancellationToken = default);
 
-    /// <summary>Wishlist listings, latest first.</summary>
+    /// <summary>Wishlist products, latest first.</summary>
     Task<IReadOnlyList<int>> GetWishlistAsync(int customerId, CancellationToken cancellationToken = default);
 
-    /// <summary>The listing of a product of the organization (a size maps to its parent); null when there is none.</summary>
-    Task<int?> GetListingIdAsync(int organizationId, int productId, CancellationToken cancellationToken = default);
+    /// <summary>Whether the organization has this product.</summary>
+    Task<bool> ProductExistsAsync(int organizationId, int productId, CancellationToken cancellationToken = default);
 
-    Task AddToWishlistAsync(int customerId, int listingId, CancellationToken cancellationToken = default);
-    Task RemoveFromWishlistAsync(int customerId, int listingId, CancellationToken cancellationToken = default);
+    Task AddToWishlistAsync(int customerId, int productId, CancellationToken cancellationToken = default);
+    Task RemoveFromWishlistAsync(int customerId, int productId, CancellationToken cancellationToken = default);
 }

@@ -176,7 +176,7 @@ public sealed class ProductRepository(IDbConnectionFactory connectionFactory) : 
         product.Images = (await connection.QueryAsync<ProductImage>(new CommandDefinition("""
             SELECT url AS Url, alt_text AS AltText, is_primary AS IsPrimary, sort_order AS SortOrder
             FROM public.product_image
-            WHERE product_id = @Id AND product_variant_id IS NULL
+            WHERE product_id = @Id
             ORDER BY is_primary DESC, sort_order, id
             """, new { Id = productId }, cancellationToken: cancellationToken))).AsList();
         product.Tags = (await connection.QueryAsync<TagOption>(new CommandDefinition($"""
@@ -267,7 +267,7 @@ public sealed class ProductRepository(IDbConnectionFactory connectionFactory) : 
         await connection.ExecuteAsync(new CommandDefinition("""
             DELETE FROM public.product_unit WHERE product_id = @Id;
             DELETE FROM public.product_barcode WHERE product_id = @Id;
-            DELETE FROM public.product_image WHERE product_id = @Id AND product_variant_id IS NULL;
+            DELETE FROM public.product_image WHERE product_id = @Id;
             DELETE FROM public.product_tag WHERE product_id = @Id;
             """, new { Id = productId }, transaction, cancellationToken: cancellationToken));
         await WriteUnitsAndBarcodesAsync(connection, transaction, organizationId, productId, request, userId, cancellationToken);

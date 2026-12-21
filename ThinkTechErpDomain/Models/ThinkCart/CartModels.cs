@@ -17,14 +17,10 @@ public sealed class Cart
 
 public sealed class CartItem
 {
-    public long VariantId { get; set; }
-
-    /// <summary>The listing product (the one the slug and name belong to).</summary>
     public int ProductId { get; set; }
-
     public string Slug { get; set; } = string.Empty;
     public string Name { get; set; } = string.Empty;
-    public string VariantTitle { get; set; } = string.Empty;
+    public string? PackLabel { get; set; }
     public string? ImageUrl { get; set; }
     public decimal UnitPrice { get; set; }
     public decimal? CompareAtPrice { get; set; }
@@ -43,8 +39,8 @@ public sealed class CartCreateRequest
 
 public sealed class CartLineInput
 {
-    [Range(1, long.MaxValue)]
-    public long VariantId { get; set; }
+    [Range(1, int.MaxValue)]
+    public int ProductId { get; set; }
 
     [Range(0, ThinkCartRules.MaxCartQuantity)]
     public int Quantity { get; set; }
@@ -63,23 +59,21 @@ public sealed class CartContactRequest
 }
 
 /// <summary>
-/// One sellable size (product_variant + its ERP product + the listing product) priced now: the live
-/// campaign price or the size's sale price, and stock from stock_balance in the organization.
+/// One sellable ERP product priced now: the live campaign price or its sale price, and stock from
+/// stock_balance in the organization.
 /// </summary>
-public sealed class VariantLine
+public class ProductLine
 {
-    public long VariantId { get; set; }
-    public int SizeProductId { get; set; }
-    public int ListingId { get; set; }
+    public int ProductId { get; set; }
     public string? Slug { get; set; }
     public string Name { get; set; } = string.Empty;
-    public string Title { get; set; } = string.Empty;
+    public string? PackLabel { get; set; }
     public string Sku { get; set; } = string.Empty;
     public decimal? PackSize { get; set; }
     public string? PackUnit { get; set; }
     public int WeightG { get; set; }
 
-    /// <summary>product.sale_price of the size (list_price on the order line).</summary>
+    /// <summary>product.sale_price (list_price on the order line).</summary>
     public decimal ListPrice { get; set; }
 
     /// <summary>The effective price: a live campaign's sale price, else ListPrice.</summary>
@@ -92,7 +86,6 @@ public sealed class VariantLine
     public string ProductType { get; set; } = "Stock";
     public int MinOrderQty { get; set; } = 1;
     public int? MaxOrderQty { get; set; }
-    public bool IsDefault { get; set; }
     public bool IsVisible { get; set; }
     public int? CategoryId { get; set; }
     public decimal? UnitCost { get; set; }
@@ -279,19 +272,19 @@ public sealed class CouponInfo
     /// <summary>Orders (not cancelled) the customer placed before; null when the customer isn't known yet.</summary>
     public int? CustomerOrderCount { get; set; }
 
-    /// <summary>Listing products in the cart the coupon applies to (every one for applies_to 'all').</summary>
-    public IReadOnlyList<int> EligibleListingIds { get; set; } = [];
+    /// <summary>Products in the cart the coupon applies to (every one for applies_to 'all').</summary>
+    public IReadOnlyList<int> EligibleProductIds { get; set; } = [];
 }
 
 /// <summary>What place-order hands the pricing rules inside its transaction.</summary>
 public sealed class OrderPricingInput
 {
-    public IReadOnlyList<VariantLine> Lines { get; set; } = [];
+    public IReadOnlyList<ProductLine> Lines { get; set; } = [];
     public int CustomerId { get; set; }
     public CouponInfo? Coupon { get; set; }
 }
 
-/// <summary>What the pricing rules hand back: the money, and the coupon share per line (by variant).</summary>
+/// <summary>What the pricing rules hand back: the money, and the coupon share per line (by product).</summary>
 public sealed class OrderPricingResult
 {
     public decimal Subtotal { get; set; }
@@ -300,7 +293,7 @@ public sealed class OrderPricingResult
     public string? CouponCode { get; set; }
     public decimal CouponDiscount { get; set; }
     public decimal ShippingFee { get; set; }
-    public IReadOnlyDictionary<long, decimal> CouponShares { get; set; } = new Dictionary<long, decimal>();
+    public IReadOnlyDictionary<int, decimal> CouponShares { get; set; } = new Dictionary<int, decimal>();
 }
 
 /// <summary>A validated order, ready to be written.</summary>

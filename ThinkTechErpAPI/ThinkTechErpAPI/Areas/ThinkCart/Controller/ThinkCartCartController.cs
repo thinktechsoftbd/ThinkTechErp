@@ -39,7 +39,7 @@ public sealed class ThinkCartCartController(IThinkCartCartService carts) : Think
         return cart is null ? NotFoundError(CartNotFound) : Ok(cart);
     }
 
-    /// <summary>Sets a size's quantity: 0 removes it; clamped to its min/max order quantity; 409 when out of stock.</summary>
+    /// <summary>Sets a product's quantity: 0 removes it; clamped to its min/max order quantity; 409 when out of stock.</summary>
     [HttpPut("{cartId:guid}/items")]
     [ProducesResponseType(typeof(Cart), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
@@ -54,12 +54,12 @@ public sealed class ThinkCartCartController(IThinkCartCartService carts) : Think
         return cart is null ? NotFoundError(CartNotFound) : Ok(cart);
     }
 
-    [HttpDelete("{cartId:guid}/items/{variantId:long:min(1)}")]
+    [HttpDelete("{cartId:guid}/items/{productId:int:min(1)}")]
     [ProducesResponseType(typeof(Cart), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
-    public async Task<ActionResult<Cart>> RemoveItem(Guid cartId, long variantId, CancellationToken cancellationToken)
+    public async Task<ActionResult<Cart>> RemoveItem(Guid cartId, int productId, CancellationToken cancellationToken)
     {
-        var cart = await carts.RemoveItemAsync(OrganizationId, CustomerId, cartId, variantId, cancellationToken);
+        var cart = await carts.RemoveItemAsync(OrganizationId, CustomerId, cartId, productId, cancellationToken);
         return cart is null ? NotFoundError(CartNotFound) : Ok(cart);
     }
 
